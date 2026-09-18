@@ -346,4 +346,52 @@ document.addEventListener('DOMContentLoaded', () => {
     initHeroCTA();
     initCursor();
     initAppleBackground();
+    initFeedbackForm();
 });
+
+// ── Feedback Form (Formspree AJAX) ──────────────────────────────
+function initFeedbackForm() {
+    const form = document.getElementById('feedback-form');
+    if (!form) return;
+
+    const btn        = document.getElementById('feedback-submit-btn');
+    const btnText    = btn && btn.querySelector('.feedback-submit-text');
+    const btnLoading = btn && btn.querySelector('.feedback-submit-loading');
+    const successEl  = document.getElementById('feedback-success');
+    const errorEl    = document.getElementById('feedback-error');
+
+    form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        // Reset state
+        if (successEl) successEl.style.display = 'none';
+        if (errorEl)   errorEl.style.display   = 'none';
+
+        // Show loading
+        if (btn)       btn.disabled = true;
+        if (btnText)   btnText.style.display = 'none';
+        if (btnLoading) btnLoading.style.display = 'inline-flex';
+
+        try {
+            const data = new FormData(form);
+            const res = await fetch(form.action, {
+                method: 'POST',
+                body: data,
+                headers: { 'Accept': 'application/json' }
+            });
+
+            if (res.ok) {
+                form.reset();
+                if (successEl) successEl.style.display = 'flex';
+            } else {
+                throw new Error('Non-OK response');
+            }
+        } catch (err) {
+            if (errorEl) errorEl.style.display = 'flex';
+        } finally {
+            if (btn)       btn.disabled = false;
+            if (btnText)   btnText.style.display = 'inline-flex';
+            if (btnLoading) btnLoading.style.display = 'none';
+        }
+    });
+}

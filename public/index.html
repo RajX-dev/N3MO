@@ -724,6 +724,57 @@ $ n3mo mcp install</code></pre>
     </main>
 
 
+    <!-- ── Feedback / Contact Box ── -->
+    <section class="feedback-section" id="feedback">
+        <div class="container">
+            <div class="feedback-inner">
+                <div class="feedback-header">
+                    <span class="feedback-eyebrow"><i class="fa-regular fa-envelope"></i> Get in touch</span>
+                    <h2 class="feedback-title">Have a question or feedback?</h2>
+                    <p class="feedback-sub">Drop us a message — we read every single one and typically reply within 24 hours.</p>
+                </div>
+                <form class="feedback-form" id="feedback-form" action="https://formspree.io/f/mnpnqkye" method="POST" novalidate>
+                    <div class="feedback-row">
+                        <div class="feedback-field">
+                            <label for="feedback-name">Your name</label>
+                            <input type="text" id="feedback-name" name="name" placeholder="Raj Shekhar" required autocomplete="name">
+                        </div>
+                        <div class="feedback-field">
+                            <label for="feedback-email">Email address</label>
+                            <input type="email" id="feedback-email" name="email" placeholder="you@example.com" required autocomplete="email">
+                        </div>
+                    </div>
+                    <div class="feedback-field">
+                        <label for="feedback-subject">Subject</label>
+                        <select id="feedback-subject" name="subject">
+                            <option value="General Question">General Question</option>
+                            <option value="Bug Report">Bug Report</option>
+                            <option value="Feature Request">Feature Request</option>
+                            <option value="Billing & Subscription">Billing &amp; Subscription</option>
+                            <option value="Enterprise Inquiry">Enterprise Inquiry</option>
+                            <option value="Other">Other</option>
+                        </select>
+                    </div>
+                    <div class="feedback-field">
+                        <label for="feedback-message">Message</label>
+                        <textarea id="feedback-message" name="message" placeholder="Tell us what's on your mind…" rows="5" required></textarea>
+                    </div>
+                    <button type="submit" class="feedback-submit" id="feedback-submit-btn">
+                        <span class="feedback-submit-text"><i class="fa-solid fa-paper-plane"></i> Send Message</span>
+                        <span class="feedback-submit-loading" style="display:none;"><i class="fa-solid fa-spinner fa-spin"></i> Sending…</span>
+                    </button>
+                    <p class="feedback-success" id="feedback-success" style="display:none;">
+                        <i class="fa-solid fa-circle-check"></i> Message sent! We'll be in touch soon.
+                    </p>
+                    <p class="feedback-error" id="feedback-error" style="display:none;">
+                        <i class="fa-solid fa-triangle-exclamation"></i> Something went wrong. Please email us directly at <a href="mailto:sraj4090ti@gmail.com">sraj4090ti@gmail.com</a>.
+                    </p>
+                </form>
+            </div>
+        </div>
+    </section>
+
+
     <footer>
         <div class="container footer-content site-footer">
             <div class="footer-top">
