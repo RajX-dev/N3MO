@@ -19,6 +19,13 @@ jobs:
             exit 1
           fi
           
-          curl -X POST "${N3MO_API_URL}/internal/sweep-expired" \
+          response=$(curl -sS -w "\n%{http_code}" -X POST "${N3MO_API_URL%/}/api/internal/sweep-expired" \
             -H "Authorization: Bearer ${INTERNAL_SWEEP_TOKEN}" \
-            -H "Content-Type: application/json"
+            -H "Content-Type: application/json")
+          http_code=$(echo "$response" | tail -n1)
+          body=$(echo "$response" | sed '$d')
+          echo "HTTP Status: ${http_code}"
+          echo "Response: ${body}"
+          if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+            exit 1
+          fi

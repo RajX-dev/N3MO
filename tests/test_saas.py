@@ -187,3 +187,156 @@ def test_license_validator_rs256():
     assert res["max_loc"] == 250000
     assert res["owner"] == "EnterpriseClient"
 
+
+def test_sweep_expired_requires_valid_token():
+    with patch.dict(os.environ, {"INTERNAL_SWEEP_TOKEN": "secret-sweep-token"}):
+        resp = client.post("/api/internal/sweep-expired")
+        assert resp.status_code == 401
+
+        resp_bad = client.post(
+            "/api/internal/sweep-expired",
+            headers={"Authorization": "Bearer wrong-token"},
+        )
+        assert resp_bad.status_code == 401
+
+        resp_legacy = client.post("/internal/sweep-expired")
+        assert resp_legacy.status_code == 401
+
+
+@patch("n3mo.api_server.clear_org_installation_id")
+@patch("n3mo.api_server.revoke_github_installation")
+@patch("n3mo.api_server.get_expired_github_installations")
+@patch("n3mo.api_server.expire_overdue_subscriptions")
+def test_sweep_expired_updates_overdue_and_revokes_installations(
+    mock_expire, mock_get_installs, mock_revoke, mock_clear
+):
+    mock_expire.return_value = 3
+    mock_get_installs.return_value = [111, 222]
+    mock_revoke.side_effect = [True, False]
+
+    with patch.dict(os.environ, {"INTERNAL_SWEEP_TOKEN": "secret-sweep-token"}):
+        resp = client.post(
+            "/api/internal/sweep-expired",
+            headers={"Authorization": "Bearer secret-sweep-token"},
+        )
+
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "status": "success",
+        "expired_count": 3,
+        "revoked_count": 1,
+    }
+    mock_expire.assert_called_once()
+    mock_get_installs.assert_called_once()
+    mock_clear.assert_called_once_with(111)
+
+
+@patch("n3mo.api_server.clear_org_installation_id")
+@patch("n3mo.api_server.revoke_github_installation")
+@patch("n3mo.api_server.get_expired_github_installations", return_value=[])
+@patch("n3mo.api_server.expire_overdue_subscriptions", return_value=2)
+def test_sweep_expired_legacy_route(
+    mock_expire, mock_get_installs, mock_revoke, mock_clear
+):
+    with patch.dict(os.environ, {"INTERNAL_SWEEP_TOKEN": "secret-sweep-token"}):
+        resp = client.post(
+            "/internal/sweep-expired",
+            headers={"Authorization": "Bearer secret-sweep-token"},
+        )
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "success", "expired_count": 2, "revoked_count": 0}
+
+
+@patch("n3mo.saas_db.release_connection")
+@patch("n3mo.saas_db.get_connection")
+def test_expire_overdue_subscriptions_sql(mock_get_conn, mock_release_conn):
+    from n3mo.saas_db import expire_overdue_subscriptions
+
+    mock_cur = MagicMock()
+    mock_cur.rowcount = 4
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_get_conn.return_value = mock_conn
+
+    with patch.dict(os.environ, {"ADMIN_GITHUB_IDS": "42,99"}):
+        count = expire_overdue_subscriptions()
+
+    assert count == 4
+    executed_sql, executed_params = mock_cur.execute.call_args[0]
+    assert "UPDATE subscriptions" in executed_sql
+    assert "SET status = 'expired'" in executed_sql
+    assert "status IN ('trialing', 'active', 'past_due')" in executed_sql
+    assert "expires_at < (NOW() AT TIME ZONE 'UTC')" in executed_sql
+    assert sorted(executed_params[0]) == [42, 99]
+    mock_conn.commit.assert_called_once()
+    mock_release_conn.assert_called_once_with(mock_conn)
+
+
+@patch("n3mo.saas_db.release_connection")
+@patch("n3mo.saas_db.get_connection")
+def test_get_subscription_auto_expires_overdue_trial(mock_get_conn, mock_release_conn):
+    from n3mo.saas_db import get_subscription
+
+    past_exp = datetime.now(timezone.utc) - timedelta(days=3)
+    created_at = past_exp - timedelta(days=15)
+
+    mock_cur = MagicMock()
+    mock_cur.fetchone.return_value = (
+        "sub-123",
+        "pro",
+        "trialing",
+        past_exp.replace(tzinfo=None),
+        55555,
+        created_at.replace(tzinfo=None),
+        3,
+        300000,
+        100000,
+        None,
+        None,
+        0,
+        "2",
+    )
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_get_conn.return_value = mock_conn
+
+    with patch.dict(os.environ, {"ADMIN_GITHUB_IDS": ""}):
+        sub = get_subscription("user-uuid-1", "user")
+
+    assert sub["status"] == "expired"
+    update_call = mock_cur.execute.call_args_list[1][0]
+    assert "UPDATE subscriptions SET status = 'expired', updated_at = NOW()" in update_call[0]
+    assert update_call[1] == ("sub-123",)
+    mock_conn.commit.assert_called_once()
+    mock_release_conn.assert_called_once_with(mock_conn)
+
+
+def test_worker_recheck_allows_active_trial():
+    import n3mo.worker as worker
+
+    fake_sub = {"status": "trialing", "plan_type": "pro", "pricing_version": "2", "loc_per_repo_limit": 100000}
+    with patch.dict(os.environ, {
+        "TARGET_REPO": "owner/repo",
+        "PR_NUMBER": "12",
+        "USER_ID": "11111111-1111-1111-1111-111111111111",
+    }), \
+        patch("n3mo.worker.fetch_pr_details", return_value={
+            "base": {"sha": "a" * 40, "repo": {"clone_url": "https://github.com/owner/repo.git"}},
+            "head": {"sha": "b" * 40},
+        }), \
+        patch("n3mo.worker.checkout_repo", return_value="/tmp/repo"), \
+        patch("n3mo.worker.subprocess.run"), \
+        patch("n3mo.worker.get_changed_files", return_value=["app.py"]), \
+        patch("n3mo.saas_db.get_subscription", return_value=fake_sub), \
+        patch("n3mo.worker.calculate_repo_loc", return_value=500), \
+        patch("n3mo.worker.run_indexer_for_path"), \
+        patch("n3mo.worker.get_project_id", return_value="proj-1"), \
+        patch("n3mo.worker.get_impact_for_changed_files", return_value={}), \
+        patch("n3mo.worker.merge_impacts", return_value={}), \
+        patch("n3mo.worker.format_impact_markdown", return_value="ok"), \
+        patch("n3mo.worker.post_github_comment") as mock_comment:
+        worker.main()
+
+    mock_comment.assert_called_once()
+
+

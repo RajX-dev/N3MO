@@ -8,14 +8,14 @@
 import os
 import logging
 import json
-from fastapi import FastAPI, HTTPException, Request, Depends, Query
+from fastapi import FastAPI, HTTPException, Request, Depends, Query, Header
 import uvicorn
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from n3mo.core.run_indexer import run_indexer_for_path
 from n3mo.core.database import get_connection
 from n3mo.cli.cli import get_code_context
-from n3mo.api.webhook_handler import router as webhook_router
+from n3mo.api.webhook_handler import router as webhook_router, revoke_github_installation
 from n3mo.api.auth import router as auth_router
 from n3mo.api.marketplace import router as marketplace_router
 from n3mo.api.auth import get_current_user_from_token
@@ -23,7 +23,9 @@ from n3mo.api.entitlement import require_active_subscription
 from n3mo.saas_db import (
     get_subscription, get_user_by_id, update_subscription,
     get_user_repo_loc_stats, save_payment_order, update_payment_order_status,
-    get_payment_order, check_rate_limit_db
+    get_payment_order, check_rate_limit_db,
+    expire_overdue_subscriptions, get_expired_github_installations,
+    clear_org_installation_id,
 )
 from n3mo.pricing import PRICING_TIERS, RAZORPAY_CONFIG, get_tier, calculate_upgrade_bonus_days, validate_eligibility
 import razorpay  # type: ignore
@@ -581,38 +583,28 @@ def get_impact(
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-from fastapi import Header  # noqa: E402
-from n3mo.api.webhook_handler import revoke_github_installation  # noqa: E402
-
+@app.post("/api/internal/sweep-expired")
 @app.post("/internal/sweep-expired")
-def sweep_expired_subscriptions(authorization: str = Header(None)):
-    """Find all expired subscriptions and revoke their GitHub Apps."""
+def sweep_expired_subscriptions(authorization: str | None = Header(None)):
+    """Expire overdue subscriptions and revoke their GitHub App installations."""
     sweep_token = os.getenv("INTERNAL_SWEEP_TOKEN")
-    if not sweep_token or authorization != f"Bearer {sweep_token}":
+    expected = f"Bearer {sweep_token}" if sweep_token else ""
+    if not sweep_token or not authorization or not hmac.compare_digest(authorization, expected):
         raise HTTPException(status_code=401, detail="Unauthorized sweep request")
 
     try:
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT u.id, o.installation_id 
-                    FROM subscriptions s
-                    JOIN users u ON s.user_owner_id = u.id
-                    LEFT JOIN organizations o ON o.owner_user_id = u.id
-                    WHERE s.status = 'expired' AND o.installation_id IS NOT NULL
-                    """
-                )
-                rows = cur.fetchall()
-                count = 0
-                for row in rows:
-                    installation_id = str(row[1])
-                    if revoke_github_installation(installation_id):
-                        count += 1
-                        # Nullify installation_id to prevent retries
-                        cur.execute("UPDATE organizations SET installation_id = NULL WHERE installation_id = %s", (row[1],))
-                conn.commit()
-                return {"status": "success", "revoked_count": count}
+        expired_count = expire_overdue_subscriptions()
+        installation_ids = get_expired_github_installations()
+        revoked_count = 0
+        for inst_id in installation_ids:
+            if revoke_github_installation(str(inst_id)):
+                revoked_count += 1
+                clear_org_installation_id(inst_id)
+        return {
+            "status": "success",
+            "expired_count": expired_count,
+            "revoked_count": revoked_count,
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

@@ -118,6 +118,15 @@ def upsert_organization(github_id: int, name: str, installation_id: int | None =
     finally:
         release_connection(conn)
 
+def _get_admin_github_ids() -> set[int]:
+    """Return configured admin GitHub IDs from ADMIN_GITHUB_IDS."""
+    return {
+        int(x)
+        for x in os.getenv("ADMIN_GITHUB_IDS", "").split(",")
+        if x.strip().isdigit()
+    }
+
+
 def get_subscription(owner_id: str, owner_type: str) -> dict:
     if not owner_id or not isinstance(owner_id, str) or len(owner_id) > 36:
         raise ValueError("Invalid owner_id")
@@ -166,7 +175,7 @@ def get_subscription(owner_id: str, owner_type: str) -> dict:
             row = cur.fetchone()
             
             # Admin Override check
-            admin_github_ids = set(int(x) for x in os.getenv("ADMIN_GITHUB_IDS", "").split(",") if x.strip().isdigit())
+            admin_github_ids = _get_admin_github_ids()
             
             if not row and owner_type == "user":
                 cur.execute("SELECT github_id FROM users WHERE id = %s", (owner_id,))
@@ -190,7 +199,7 @@ def get_subscription(owner_id: str, owner_type: str) -> dict:
                     if expires_at < now:
                         db_status = "expired"
                         cur.execute(
-                            "UPDATE subscriptions SET status = 'expired' WHERE id = %s",
+                            "UPDATE subscriptions SET status = 'expired', updated_at = NOW() WHERE id = %s",
                             (row[0],)
                         )
                         logger.info(f"Auto-expired subscription {row[0]} for {owner_type} {owner_id}")
@@ -726,5 +735,102 @@ def check_webhook_replay_db(delivery_id: str) -> bool:
         logger.error(f"Failed to check webhook replay for {delivery_id}: {e}")
         conn.rollback()
         return False
+    finally:
+        release_connection(conn)
+
+
+def expire_overdue_subscriptions() -> int:
+    """Mark all overdue trialing, active, and past_due subscriptions as expired."""
+    admin_github_ids = _get_admin_github_ids()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            query = """
+                UPDATE subscriptions s
+                SET status = 'expired',
+                    updated_at = NOW()
+                WHERE s.status IN ('trialing', 'active', 'past_due')
+                  AND s.expires_at IS NOT NULL
+                  AND s.expires_at < (NOW() AT TIME ZONE 'UTC')
+            """
+            params: tuple = ()
+            if admin_github_ids:
+                query += """
+                  AND (
+                      s.user_owner_id IS NULL
+                      OR NOT EXISTS (
+                          SELECT 1 FROM users u
+                          WHERE u.id = s.user_owner_id
+                            AND u.github_id = ANY(%s)
+                      )
+                  )
+                """
+                params = (list(admin_github_ids),)
+
+            cur.execute(query, params)
+            expired_count = cur.rowcount or 0
+            conn.commit()
+            return expired_count
+    except Exception as e:
+        logger.error(f"Failed to expire overdue subscriptions: {e}")
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def get_expired_github_installations() -> list[int]:
+    """Return GitHub App installation IDs belonging to expired subscriptions."""
+    admin_github_ids = _get_admin_github_ids()
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            query = """
+                SELECT DISTINCT o.installation_id
+                FROM organizations o
+                LEFT JOIN users u ON o.owner_user_id = u.id
+                WHERE o.installation_id IS NOT NULL
+                  AND (
+                      EXISTS (
+                          SELECT 1 FROM subscriptions s
+                          WHERE s.user_owner_id = o.owner_user_id
+                            AND s.status = 'expired'
+                      )
+                      OR EXISTS (
+                          SELECT 1 FROM subscriptions s
+                          WHERE s.org_owner_id = o.id
+                            AND s.status = 'expired'
+                      )
+                  )
+            """
+            params: tuple = ()
+            if admin_github_ids:
+                query += " AND (u.github_id IS NULL OR NOT (u.github_id = ANY(%s)))"
+                params = (list(admin_github_ids),)
+
+            cur.execute(query, params)
+            return [int(row[0]) for row in cur.fetchall() if row[0] is not None]
+    except Exception as e:
+        logger.error(f"Failed to fetch expired GitHub installations: {e}")
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def clear_org_installation_id(installation_id: int) -> None:
+    """Clear installation_id after revoking a GitHub App installation."""
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "UPDATE organizations SET installation_id = NULL WHERE installation_id = %s",
+                (installation_id,),
+            )
+            conn.commit()
+    except Exception as e:
+        logger.error(f"Failed to clear installation_id {installation_id}: {e}")
+        conn.rollback()
+        raise
     finally:
         release_connection(conn)
