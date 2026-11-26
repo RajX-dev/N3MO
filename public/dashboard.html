@@ -4,18 +4,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>N3MO | Dashboard</title>
+    <title>N3MO | Workspace Dashboard</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
-
-    <link rel="stylesheet" href="style.css">
 
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link
-        href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400..800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap"
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
         rel="stylesheet">
 
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="dashboard.css">
 
     <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
 
@@ -35,177 +35,6 @@
         content="Manage your N3MO API keys, repositories, and subscription plans securely.">
     <meta property="twitter:image" content="https://n3mo.shop/og-image.png">
 
-    <style>
-        /* Dashboard-specific tweaks reusing tokens */
-        .dashboard-container {
-            padding-top: 120px;
-            padding-bottom: 80px;
-            min-height: 100vh;
-            max-width: 1400px;
-            margin: 0 auto;
-        }
-
-        .dashboard-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 32px;
-        }
-
-        @media (min-width: 1024px) {
-            .dashboard-grid {
-                grid-template-columns: 280px 1fr;
-                gap: 48px;
-                align-items: start;
-            }
-        }
-
-        .profile-card {
-            display: flex;
-            flex-direction: column;
-            gap: 24px;
-            height: fit-content;
-        }
-
-        .profile-header {
-            display: flex;
-            align-items: center;
-            gap: 16px;
-        }
-
-        .avatar {
-            width: 64px;
-            height: 64px;
-            border-radius: 50%;
-            border: 2px solid var(--border-color);
-        }
-
-        .user-info h3 {
-            font-family: var(--font-heading);
-            font-size: 20px;
-            margin-bottom: 4px;
-        }
-
-        .user-info p {
-            color: var(--text-muted);
-            font-size: 13px;
-            font-family: var(--font-mono);
-        }
-
-        .plan-box {
-            background-color: rgba(255, 255, 255, 0.02);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            border: 1px solid var(--glass-border);
-            border-radius: 8px;
-            padding: 16px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .plan-label {
-            font-size: 13px;
-            color: var(--text-secondary);
-        }
-
-        .plan-badge {
-            font-family: var(--font-mono);
-            font-size: 12px;
-            font-weight: bold;
-            padding: 4px 10px;
-            border-radius: 4px;
-            background-color: rgba(255, 255, 255, 0.05);
-            border: 1px solid var(--border-color);
-            text-transform: uppercase;
-        }
-
-        .plan-badge.pro {
-            color: #000;
-            background-color: var(--accent);
-            border-color: var(--accent);
-        }
-
-        .action-area {
-            display: flex;
-            flex-direction: column;
-            gap: 24px;
-        }
-
-        .pro-view {
-            display: none;
-        }
-
-        .free-view {
-            display: none;
-        }
-
-        .secret-input-wrapper {
-            display: flex;
-            gap: 8px;
-            margin-top: 16px;
-        }
-
-        .secret-input {
-            flex: 1;
-            background-color: rgba(0, 0, 0, 0.4);
-            backdrop-filter: blur(4px);
-            border: 1px solid var(--glass-border);
-            color: var(--text-primary);
-            font-family: var(--font-mono);
-            font-size: 13px;
-            padding: 10px 14px;
-            border-radius: 6px;
-        }
-
-        .secret-input:focus {
-            outline: none;
-            border-color: var(--accent);
-        }
-
-        .instructions-list {
-            list-style-position: inside;
-            color: var(--text-secondary);
-            font-size: 14px;
-            line-height: 1.8;
-            margin-top: 16px;
-        }
-
-        .instructions-list code {
-            font-family: var(--font-mono);
-            background-color: rgba(255, 255, 255, 0.05);
-            padding: 2px 6px;
-            border-radius: 4px;
-            color: var(--accent);
-            font-size: 12px;
-            border: 1px solid var(--border-color);
-        }
-
-        /* Loading */
-        #loading {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            height: 40vh;
-            gap: 16px;
-        }
-
-        .spinner {
-            width: 40px;
-            height: 40px;
-            border: 3px solid var(--border-color);
-            border-top-color: var(--accent);
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-        }
-
-        /* Overrides to match design system */
-        #view-free {
-            border-color: rgba(245, 158, 11, 0.4);
-            background-image: linear-gradient(to bottom right, rgba(245, 158, 11, 0.1), transparent);
-            box-shadow: 0 10px 30px rgba(245, 158, 11, 0.08);
-        }
-    </style>
     <script>function initApollo(){var n=Math.random().toString(36).substring(7),o=document.createElement("script");
 o.src="https://assets.apollo.io/micro/website-tracker/tracker.iife.js?nocache="+n,o.async=!0,o.defer=!0,
 o.onload=function(){window.trackingFunctions.onLoad({appId:"6a62f46e0d57980020b0e2e5"})},
@@ -213,7 +42,6 @@ document.head.appendChild(o)}initApollo();</script>
 </head>
 
 <body>
-
 
     <!-- ── Apple-Grade Ambient Background System ── -->
     <div class="apple-bg-container" aria-hidden="true">
@@ -225,280 +53,389 @@ document.head.appendChild(o)}initApollo();</script>
         <div class="apple-mouse-glow" id="apple-mouse-glow"></div>
     </div>
 
+    <!-- ── Dynamic Island Nav ── -->
     <header>
         <div class="nav-container">
             <div class="logo">
-                <a href="/" style="display: flex; align-items: center; gap: 12px; text-decoration: none;">
-                    <img src="logo.svg" alt="N3MO Logo" style="height: 42px; width: auto;">
-                    <span class="text-secondary"
-                        style="font-weight: 500; font-size: 18px; color: var(--text-muted); margin-top: 4px;">Dashboard</span>
+                <a href="/" class="dash-logo-wrap">
+                    <img src="logo.svg" alt="N3MO Logo" width="96" height="28" style="height:28px;width:auto;display:block;">
+                    <span class="dash-nav-tag">Dashboard</span>
                 </a>
             </div>
             <nav>
-                <a href="/" style="display:flex; align-items:center;">Home</a>
-                <button id="logout-btn" class="btn btn-secondary">Logout</button>
+                <a href="#dash-overview">Overview</a>
+                <a href="#repos-card">Repositories</a>
+                <a href="#plans-section">Plans</a>
+                <a href="/">Home</a>
             </nav>
+            <div class="nav-cta">
+                <div class="dash-user-chip" id="nav-user-chip" style="display: none;">
+                    <img id="nav-avatar" src="" alt="User avatar">
+                    <span id="nav-username">...</span>
+                </div>
+                <button id="logout-btn" class="btn btn-secondary dash-logout-btn">
+                    <i class="fa-solid fa-arrow-right-from-bracket"></i> Logout
+                </button>
+            </div>
         </div>
     </header>
 
-    <main class="container dashboard-container">
+    <main class="dash-main">
+        <div class="dash-container">
 
+            <!-- Loading State -->
+            <div id="loading" class="dash-loading">
+                <div class="dash-spinner"></div>
+                <p class="dash-loading-text">Loading workspace telemetry...</p>
+            </div>
 
-        <div id="loading">
-            <div class="spinner"></div>
-            <p style="color: var(--text-muted); font-family: var(--font-mono); font-size: 13px;">Loading profile...</p>
-        </div>
+            <!-- Error State -->
+            <div id="load-error" class="dash-error-card" style="display: none;">
+                <i class="fa-solid fa-triangle-exclamation"></i>
+                <h2>Unable to load dashboard</h2>
+                <p id="load-error-msg">Network or server error. Please try again.</p>
+                <button id="retry-load-btn" class="btn btn-primary dash-btn-sm">
+                    <i class="fa-solid fa-rotate-right"></i> Retry
+                </button>
+            </div>
 
+            <!-- Loaded Dashboard -->
+            <div id="dashboard-content" class="dash-content" style="display: none;">
 
-        <div id="dashboard-content" style="display: none;">
-            <div class="dashboard-grid">
-
-
-                <div class="bento-card profile-card">
-                    <h2 style="font-family: var(--font-heading); font-size: 22px;">Profile</h2>
-
-                    <div class="profile-header">
-                        <img id="user-avatar" src="" alt="Avatar" class="avatar">
-                        <div class="user-info">
-                            <h3 id="user-name">...</h3>
-                            <p id="user-github-id">...</p>
-                        </div>
-                    </div>
-
-                    <div class="plan-box" style="flex-direction: column; align-items: stretch;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
-                            <span class="plan-label">Current Plan</span>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <span id="plan-badge" class="plan-badge">UNLICENSED</span>
+                <!-- 1. Hero Workspace Identity -->
+                <section id="dash-overview" class="dash-hero">
+                    <div class="dash-identity">
+                        <img id="user-avatar" src="" alt="GitHub avatar" class="dash-avatar">
+                        <div class="dash-identity-meta">
+                            <div class="dash-title-row">
+                                <h1 class="dash-title" id="user-name">...</h1>
+                                <span id="plan-badge" class="dash-status-pill">UNLICENSED</span>
                             </div>
-                        </div>
-                        <div id="sub-details"
-                            style="display: none; font-size: 13px; color: var(--text-secondary); margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border-color);">
-                            <div style="display: flex; justify-content: space-between; margin-bottom: 6px;">
-                                <span>Started:</span> <span id="sub-start-date"
-                                    style="color: var(--text-primary); font-family: var(--font-mono);"></span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between;">
-                                <span>Time Left:</span> <span id="sub-expires-in"
-                                    style="color: var(--accent); font-family: var(--font-mono);"></span>
+                            <div class="dash-submeta">
+                                <span><i class="fa-brands fa-github"></i> <span id="user-github-id">...</span></span>
+                                <span id="sub-started-meta" style="display: none;">
+                                    <i class="fa-regular fa-calendar"></i> Started <span id="sub-start-date">...</span>
+                                </span>
                             </div>
                         </div>
                     </div>
+
+                    <div class="dash-hero-actions">
+                        <a href="#webhook-section" id="hero-webhook-btn" class="btn btn-outline dash-btn-sm" style="display: none;">
+                            <i class="fa-solid fa-key"></i> Webhook Setup
+                        </a>
+                        <a href="#plans-section" id="hero-upgrade-cta" class="btn btn-primary dash-btn-sm">
+                            <i class="fa-solid fa-bolt"></i> Upgrade Plan
+                        </a>
+                    </div>
+                </section>
+
+                <!-- 2. Contextual Alert Banner -->
+                <div id="dash-alert" class="dash-alert" style="display: none;">
+                    <div class="dash-alert-left">
+                        <div class="dash-alert-icon"><i id="dash-alert-icon-el" class="fa-solid fa-circle-exclamation"></i></div>
+                        <div>
+                            <div class="dash-alert-title" id="dash-alert-title">...</div>
+                            <div class="dash-alert-desc" id="dash-alert-desc">...</div>
+                        </div>
+                    </div>
+                    <a href="#plans-section" id="dash-alert-cta" class="btn btn-primary dash-btn-sm">Renew Plan</a>
                 </div>
 
-
-                <div class="action-area">
-
-
-                    <div id="view-free" class="free-view bento-card"
-                        style="display: none; margin-bottom: 24px; padding: 32px;">
-                        <div
-                            style="margin-bottom: 32px; display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 24px;">
-                            <div>
-                                <div class="feature-header">
-                                    <h3 style="font-size: 24px; color: var(--accent);">No Active Plan</h3>
-                                </div>
-                                <p
-                                    style="font-size: 15px; color: var(--text-secondary); max-width: 500px; margin-bottom: 8px;">
-                                    You currently have no active subscription. You must upgrade to a paid plan to use
-                                    N3MO.
-                                </p>
-                                <p style="font-size: 13px; color: rgba(255, 255, 255, 0.7); font-style: italic;">
-                                    Don't worry, your indexed repos stay safe for 30 days!
-                                </p>
-                            </div>
-
-
-                            <div
-                                style="background: rgba(255, 255, 255, 0.02); border: 1px solid var(--glass-border); border-radius: 8px; padding: 16px; width: 320px;">
-                                <h4
-                                    style="font-size: 14px; color: var(--text-secondary); font-weight: 500; margin-bottom: 12px;">
-                                    Have a promotional code?
-                                </h4>
-                                <div style="display: flex; gap: 8px;">
-                                    <input type="text" id="discount-code" placeholder="Enter code here"
-                                        style="padding: 10px 14px; border-radius: 6px; background-color: rgba(0,0,0,0.4); border: 1px solid var(--glass-border); color: white; flex: 1; font-size: 14px;">
-                                    <button id="apply-discount-btn" class="btn btn-outline"
-                                        style="padding: 10px 16px; font-size: 14px; margin: 0;">Apply</button>
-                                </div>
-                                <p id="discount-msg"
-                                    style="display: none; font-size: 13px; color: var(--accent-green); margin-top: 8px; margin-bottom: 0;">
-                                    Code applied! Select a plan below to continue.</p>
-                            </div>
+                <!-- 3. KPI Metrics Strip -->
+                <section id="kpi-grid" class="dash-kpi-grid">
+                    <div class="dash-kpi-card">
+                        <div class="dash-kpi-head">
+                            <span>Active Tier</span>
+                            <i class="fa-solid fa-layer-group"></i>
                         </div>
+                        <div class="dash-kpi-value" id="kpi-plan-name">&mdash;</div>
+                        <div class="dash-kpi-sub" id="kpi-plan-sub">No active license</div>
+                    </div>
 
-
-                        <div class="pricing-grid"
-                            style="margin-bottom: 0; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));">
-
-                            <!-- STANDARD -->
-                            <div class="price-card">
-                                <div class="price-header">
-                                    <h4>Standard Plan</h4>
-                                    <div class="price-amount">$19<span>/month</span></div>
-                                    <p>For solo devs and small projects</p>
-                                </div>
-                                <ul class="price-features">
-                                    <li><i class="fa-solid fa-check"></i> <span>Up to <strong>1 repo</strong></span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>30,000</strong> LOC per repo</span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>30,000*</strong> max total LOC</span></li>
-                                    <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
-                                    <li><i class="fa-solid fa-check"></i> Built-in MCP Server for AI Agents</li>
-                                </ul>
-                                <button class="btn btn-outline btn-full upgrade-btn" data-plan="standard">Select
-                                    Standard</button>
-                            </div>
-
-                            <!-- PRO -->
-                            <div class="price-card">
-                                <div class="price-header">
-                                    <h4>Pro Plan</h4>
-                                    <div class="price-amount">$69<span>/month</span></div>
-                                    <p>For small engineering teams.</p>
-                                </div>
-                                <ul class="price-features">
-                                    <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 repos</strong></span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>100,000</strong> LOC per repo</span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>300,000*</strong> max total LOC</span></li>
-                                    <li><i class="fa-solid fa-check"></i> Everything in Standard</li>
-                                    <li><i class="fa-solid fa-check"></i> Email & community support</li>
-                                </ul>
-                                <button class="btn btn-primary btn-full upgrade-btn" data-plan="pro">Select Pro</button>
-                            </div>
-
-                            <!-- TEAM BASIC -->
-                            <div class="price-card featured">
-                                <div class="featured-badge" style="background: var(--accent-purple); color: white;"><i
-                                        class="fa-solid fa-star"></i> Recommended</div>
-                                <div class="price-header">
-                                    <h4 style="color: var(--accent-purple);">Team Basic</h4>
-                                    <div class="price-amount">$199<span>/month</span></div>
-                                    <p>For growing product companies.</p>
-                                </div>
-                                <ul class="price-features">
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> <span>Up to <strong>5 repos</strong></span></li>
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> <span><strong>200,000</strong> LOC per repo</span></li>
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> <span><strong>1,000,000*</strong> max total LOC</span></li>
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> Team workspaces & Org dashboard</li>
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> Slack notifications & RBAC</li>
-                                    <li><i class="fa-solid fa-check" style="color: var(--accent-purple);"></i> Priority SLA support</li>
-                                </ul>
-                                <button class="btn btn-primary btn-full upgrade-btn" data-plan="team_basic"
-                                    style="background: var(--accent-purple); border-color: var(--accent-purple); box-shadow: 0 0 20px rgba(139, 92, 246, 0.4);">Select
-                                    Team Basic</button>
-                            </div>
-
-                            <!-- TEAM PRO -->
-                            <div class="price-card">
-                                <div class="price-header">
-                                    <h4>Team Pro</h4>
-                                    <div class="price-amount">$399<span>/month</span></div>
-                                    <p>For advanced engineering teams</p>
-                                </div>
-                                <ul class="price-features">
-                                    <li><i class="fa-solid fa-check"></i> <span>Up to <strong>7 repos</strong></span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span><strong>3,500,000*</strong> max total LOC</span></li>
-                                    <li><i class="fa-solid fa-check"></i> Everything in Team Basic</li>
-                                    <li><i class="fa-solid fa-check"></i> Custom webhooks</li>
-                                </ul>
-                                <button class="btn btn-outline btn-full upgrade-btn" data-plan="team_pro">Select Team
-                                    Pro</button>
-                            </div>
-
-                            <!-- ENTERPRISE -->
-                            <div class="price-card">
-                                <div class="price-header">
-                                    <h4>Enterprise</h4>
-                                    <div class="price-amount">Contact Us</div>
-                                    <p>For Organizations</p>
-                                </div>
-                                <ul class="price-features">
-                                    <li><i class="fa-solid fa-check"></i> <span>Unlimited repos</span></li>
-                                    <li><i class="fa-solid fa-check"></i> <span>Unlimited lines of code</span></li>
-                                    <li><i class="fa-solid fa-check"></i> Self-hosted deployment & Offline JWT</li>
-                                    <li><i class="fa-solid fa-check"></i> SSO/SAML & Audit logs</li>
-                                </ul>
-                                <button onclick="window.location.href='mailto:raj_shekhar@n3mo.shop'"
-                                    class="btn btn-outline btn-full">Contact Author</button>
-                            </div>
+                    <div class="dash-kpi-card">
+                        <div class="dash-kpi-head">
+                            <span>Time Remaining</span>
+                            <i class="fa-regular fa-clock"></i>
+                        </div>
+                        <div class="dash-kpi-value" id="sub-expires-in">&mdash;</div>
+                        <div class="dash-kpi-sub" id="kpi-expiry-date">No expiration scheduled</div>
+                        <div class="dash-progress-track">
+                            <div class="dash-progress-fill is-indigo" id="kpi-time-bar"></div>
                         </div>
                     </div>
 
+                    <div class="dash-kpi-card">
+                        <div class="dash-kpi-head">
+                            <span>Tracked Repositories</span>
+                            <i class="fa-solid fa-code-branch"></i>
+                        </div>
+                        <div class="dash-kpi-value" id="kpi-repos-val">0 / 0</div>
+                        <div class="dash-kpi-sub" id="kpi-repos-sub">0% of repository quota</div>
+                        <div class="dash-progress-track">
+                            <div class="dash-progress-fill" id="kpi-repos-bar"></div>
+                        </div>
+                    </div>
 
-                    <div id="view-pro" class="pro-view" style="display: none;">
-                        <div class="bento-card"
-                            style="border-color: rgba(16, 185, 129, 0.4); background-image: linear-gradient(to bottom right, rgba(16, 185, 129, 0.05), transparent); box-shadow: 0 10px 30px rgba(16, 185, 129, 0.08); margin-bottom: 24px;">
-                            <h2 id="paid-plan-title"
-                                style="font-family: var(--font-heading); font-size: 20px; color: var(--accent-green); margin-bottom: 8px;">
-                                Pro Subscription Active
-                            </h2>
-                            <p id="paid-plan-desc" style="color: var(--text-secondary); font-size: 14px;">
-                                Thank you for supporting N3MO! You can now analyze up to <strong>3
-                                    repositories</strong>.
+                    <div class="dash-kpi-card">
+                        <div class="dash-kpi-head">
+                            <span>Lines of Code</span>
+                            <i class="fa-solid fa-code"></i>
+                        </div>
+                        <div class="dash-kpi-value" id="kpi-loc-val">0</div>
+                        <div class="dash-kpi-sub" id="kpi-loc-sub">0% of total LOC cap</div>
+                        <div class="dash-progress-track">
+                            <div class="dash-progress-fill" id="kpi-loc-bar"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 4. Main Workspace Grid -->
+                <section class="dash-workspace-grid">
+                    <div class="dash-col-stack">
+
+                        <!-- Active / Trial Plan Overview -->
+                        <div id="plan-overview-card" class="dash-card" style="display: none;">
+                            <div class="dash-card-header">
+                                <div>
+                                    <h2 class="dash-card-title">
+                                        <i id="plan-card-icon" class="fa-solid fa-shield-halved"></i>
+                                        <span id="paid-plan-title">Subscription Active</span>
+                                    </h2>
+                                </div>
+                                <span id="plan-card-pill" class="dash-status-pill is-active">ACTIVE</span>
+                            </div>
+
+                            <p class="dash-card-desc" id="paid-plan-desc">
+                                Your automated PR impact analysis checks are active.
                             </p>
-                            <div style="margin-top: 24px;" id="pro-upgrade-section">
-                                <button class="btn btn-primary upgrade-btn" data-plan="team_basic"
-                                    style="font-size: 14px; padding: 10px 20px;">
-                                    Upgrade to Team Plan - $199/mo
+
+                            <div class="dash-quota-pills">
+                                <div class="dash-quota-pill">
+                                    <span class="dash-quota-label">Repositories</span>
+                                    <span class="dash-quota-val" id="quota-repos-val">&mdash;</span>
+                                </div>
+                                <div class="dash-quota-pill">
+                                    <span class="dash-quota-label">Per-Repo Limit</span>
+                                    <span class="dash-quota-val" id="quota-per-repo-val">&mdash;</span>
+                                </div>
+                                <div class="dash-quota-pill">
+                                    <span class="dash-quota-label">Total LOC Cap</span>
+                                    <span class="dash-quota-val" id="quota-total-loc-val">&mdash;</span>
+                                </div>
+                            </div>
+
+                            <div class="dash-plan-footer" id="pro-upgrade-section">
+                                <span class="dash-rollover-note">
+                                    <i class="fa-solid fa-circle-info"></i>
+                                    <span id="rollover-hint-text">Remaining active days roll over automatically on upgrade.</span>
+                                </span>
+                                <button id="quick-upgrade-btn" class="btn btn-primary dash-btn-sm upgrade-btn" data-plan="team_basic">
+                                    Upgrade Plan
                                 </button>
                             </div>
                         </div>
-                    </div>
 
-
-                    <div id="view-team" style="display: none;">
-                        <div class="bento-card"
-                            style="border-color: rgba(139, 92, 246, 0.4); background-image: linear-gradient(to bottom right, rgba(139, 92, 246, 0.05), transparent); box-shadow: 0 10px 30px rgba(139, 92, 246, 0.08); margin-bottom: 24px;">
-                            <h2
-                                style="font-family: var(--font-heading); font-size: 20px; color: #a78bfa; margin-bottom: 8px;">
-                                Team Subscription Active
-                            </h2>
-                            <p style="color: var(--text-secondary); font-size: 14px;">
-                                You are on the Team plan with up to <strong>5 repositories</strong> and full monorepo
-                                support!
-                            </p>
-                        </div>
-                    </div>
-
-
-                    <div id="webhook-section" style="display: none;">
-                        <div class="bento-card" style="margin-bottom: 24px;">
-                            <h3 style="font-family: var(--font-heading); font-size: 18px; margin-bottom: 8px;">Your
-                                Webhook Secret</h3>
-                            <p style="color: var(--text-secondary); font-size: 14px;">
-                                Use this secret to securely authenticate your repositories with the N3MO engine. <span
-                                    style="color: var(--accent-red);">Keep this secret private.</span>
-                            </p>
-
-                            <div class="secret-input-wrapper">
-                                <input type="password" id="webhook-secret-input" readonly class="secret-input"
-                                    autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" data-bwignore="true" spellcheck="false"
-                                    value="loading...">
-                                <button id="copy-secret-btn" class="btn btn-primary">Copy</button>
-                                <button id="toggle-secret-btn" class="btn btn-secondary">Show</button>
+                        <!-- Community / CLI-only Card -->
+                        <div id="community-card" class="dash-card dash-card--accent" style="display: none;">
+                            <div class="dash-card-header">
+                                <h2 class="dash-card-title">
+                                    <i class="fa-solid fa-terminal"></i>
+                                    <span>Community Edition (CLI Only)</span>
+                                </h2>
+                                <span class="dash-status-pill is-cli">CLI ONLY</span>
                             </div>
+                            <p class="dash-card-desc" style="margin-bottom: 0;">
+                                You are running N3MO locally with full, unlimited access to the <strong>N3MO CLI</strong> and MCP server on your machine.
+                                Automated GitHub Pull Request Webhooks are a SaaS-exclusive feature.
+                            </p>
                         </div>
 
-                        <div class="bento-card">
-                            <h3 style="font-family: var(--font-heading); font-size: 18px;">Setup Instructions</h3>
-                            <ol class="instructions-list">
-                                <li>Go to your GitHub Repository -> <strong>Settings</strong> ->
-                                    <strong>Webhooks</strong>.
-                                </li>
-                                <li>Click <strong>Add webhook</strong>.</li>
-                                <li>Set Payload URL to: <code
-                                        id="webhook-payload-url">https://api.n3mo.shop/api/webhook</code></li>
-                                <li>Set Content type to: <code>application/json</code></li>
-                                <li>Paste your <strong>Webhook Secret</strong> (from above) into the Secret field.</li>
-                                <li>Select <strong>Let me select individual events</strong> and check <strong>Pull
-                                        requests</strong>.</li>
-                                <li>Click Add webhook. You're done!</li>
+                        <!-- Webhook Secret & Setup -->
+                        <div id="webhook-section" class="dash-card" style="display: none;">
+                            <div class="dash-card-header">
+                                <h2 class="dash-card-title">
+                                    <i class="fa-solid fa-plug"></i>
+                                    <span>GitHub Webhook Integration</span>
+                                </h2>
+                                <span class="dash-count-badge">HMAC-SHA256</span>
+                            </div>
+                            <p class="dash-card-desc">
+                                Connect any GitHub repository to receive deterministic blast-radius reports automatically on every pull request.
+                            </p>
+
+                            <div class="dash-field-group">
+                                <div class="dash-field-label">
+                                    <span>Payload URL</span>
+                                </div>
+                                <div class="dash-input-row">
+                                    <input type="text" id="webhook-payload-input" readonly class="dash-mono-input"
+                                        value="https://n3mo.shop/github/webhook" aria-label="Webhook Payload URL">
+                                    <button type="button" id="copy-url-btn" class="dash-icon-btn">
+                                        <i class="fa-regular fa-copy"></i> Copy URL
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="dash-field-group" style="margin-bottom: 0;">
+                                <div class="dash-field-label">
+                                    <span>Webhook Secret</span>
+                                    <span class="dash-field-hint">Keep this private</span>
+                                </div>
+                                <div class="dash-input-row">
+                                    <input type="password" id="webhook-secret-input" readonly class="dash-mono-input"
+                                        autocomplete="new-password" data-lpignore="true" data-1p-ignore="true"
+                                        data-bwignore="true" spellcheck="false" value="loading..." aria-label="Webhook Secret">
+                                    <button type="button" id="toggle-secret-btn" class="dash-icon-btn">
+                                        <i class="fa-regular fa-eye"></i> Show
+                                    </button>
+                                    <button type="button" id="copy-secret-btn" class="dash-icon-btn dash-icon-btn--primary">
+                                        <i class="fa-regular fa-copy"></i> Copy
+                                    </button>
+                                </div>
+                            </div>
+
+                            <ol class="dash-steps">
+                                <li>Open your GitHub repository → <strong>Settings</strong> → <strong>Webhooks</strong> → <strong>Add webhook</strong>.</li>
+                                <li>Paste the <strong>Payload URL</strong> above and set Content type to <code>application/json</code>.</li>
+                                <li>Paste your personal <strong>Webhook Secret</strong> into the Secret field.</li>
+                                <li>Choose <strong>Let me select individual events</strong> and check <strong>Pull requests</strong>, then click <strong>Add webhook</strong>.</li>
                             </ol>
                         </div>
+
                     </div>
 
-                </div>
+                    <!-- Right Column: Tracked Repositories -->
+                    <div class="dash-col-stack">
+                        <div id="repos-card" class="dash-card">
+                            <div class="dash-card-header">
+                                <h2 class="dash-card-title">
+                                    <i class="fa-solid fa-folder-tree"></i>
+                                    <span>Tracked Repositories</span>
+                                </h2>
+                                <span class="dash-count-badge" id="repos-count-badge">0 tracked</span>
+                            </div>
+                            <p class="dash-card-desc" id="repos-card-desc">
+                                Live line-of-code telemetry across repositories analyzed by your workspace.
+                            </p>
+
+                            <div id="repos-list" class="dash-repos-list"></div>
+
+                            <div id="repos-empty" class="dash-repos-empty" style="display: none;">
+                                <i class="fa-brands fa-github"></i>
+                                <h4>No repositories indexed yet</h4>
+                                <p>Add your webhook secret to a GitHub repository and open a pull request to start tracking blast radius &amp; LOC metrics.</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 5. Plans & Upgrades -->
+                <section id="plans-section" class="dash-plans-section">
+                    <div class="dash-plans-header">
+                        <div>
+                            <span class="dash-plans-eyebrow">Subscription Plans</span>
+                            <h2 class="dash-plans-title" id="plans-section-title">Choose a plan for your team</h2>
+                        </div>
+                        <p class="dash-plans-sub" id="plans-section-sub">
+                            Your indexed repositories stay safe for 30 days even if a trial expires.
+                        </p>
+                    </div>
+
+                    <div class="dash-pricing-grid">
+
+                        <!-- STANDARD -->
+                        <div class="price-card" data-tier="standard">
+                            <div class="price-header">
+                                <h3>Standard</h3>
+                                <div class="price-amount">$19<span>/mo</span></div>
+                                <p>Solo devs &amp; side projects</p>
+                                <p class="price-note">30,000 max total LOC</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>1 repo</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>30,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
+                                <li><i class="fa-solid fa-check"></i> Built-in MCP Server</li>
+                            </ul>
+                            <button class="btn btn-outline btn-full upgrade-btn" data-plan="standard">Select Standard</button>
+                        </div>
+
+                        <!-- PRO -->
+                        <div class="price-card featured" data-tier="pro">
+                            <div class="featured-badge"><i class="fa-solid fa-star"></i> Popular</div>
+                            <div class="price-header">
+                                <h3>Pro</h3>
+                                <div class="price-amount">$69<span>/mo</span></div>
+                                <p>Small engineering teams</p>
+                                <p class="price-note">300,000 max total LOC</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>100,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> Multi-repo dashboard</li>
+                                <li><i class="fa-solid fa-check"></i> Priority indexing queue</li>
+                            </ul>
+                            <button class="btn btn-primary btn-full upgrade-btn" data-plan="pro">Select Pro</button>
+                        </div>
+
+                        <!-- TEAM BASIC -->
+                        <div class="price-card featured-team" data-tier="team_basic">
+                            <div class="featured-badge"><i class="fa-solid fa-users"></i> Teams</div>
+                            <div class="price-header">
+                                <h3>Team Basic</h3>
+                                <div class="price-amount">$199<span>/mo</span></div>
+                                <p>Growing product teams</p>
+                                <p class="price-note">1,000,000 max total LOC</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>5 repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>200,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> Monorepo &amp; Org support</li>
+                                <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
+                            </ul>
+                            <button class="btn btn-primary btn-full upgrade-btn" data-plan="team_basic"
+                                style="background: var(--accent-indigo); color: #fff;">Select Team Basic</button>
+                        </div>
+
+                        <!-- TEAM PRO -->
+                        <div class="price-card" data-tier="team_pro">
+                            <div class="price-header">
+                                <h3>Team Pro</h3>
+                                <div class="price-amount">$399<span>/mo</span></div>
+                                <p>Advanced org engineering</p>
+                                <p class="price-note">3,500,000 max total LOC</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>7 repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> Custom webhooks &amp; RBAC</li>
+                                <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
+                            </ul>
+                            <button class="btn btn-outline btn-full upgrade-btn" data-plan="team_pro">Select Team Pro</button>
+                        </div>
+
+                        <!-- ENTERPRISE -->
+                        <div class="price-card" data-tier="enterprise">
+                            <div class="price-header">
+                                <h3>Enterprise</h3>
+                                <div class="price-amount price-custom">Custom</div>
+                                <p>Large organizations</p>
+                                <p class="price-note">Dedicated SLA &amp; deployment</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> repos</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> LOC</span></li>
+                                <li><i class="fa-solid fa-check"></i> Self-hosted &amp; Offline JWT</li>
+                                <li><i class="fa-solid fa-check"></i> SSO/SAML &amp; Audit logs</li>
+                            </ul>
+                            <button onclick="window.location.href='mailto:raj_shekhar@n3mo.shop'"
+                                class="btn btn-outline btn-full">Contact Us</button>
+                        </div>
+
+                    </div>
+                </section>
+
             </div>
         </div>
     </main>
@@ -533,7 +470,11 @@ document.head.appendChild(o)}initApollo();</script>
         </div>
     </footer>
 
-    <script src="script.js"></script>
+    <div id="dash-toast" class="dash-toast" role="status" aria-live="polite">
+        <i id="dash-toast-icon" class="fa-solid fa-circle-check"></i>
+        <span id="dash-toast-text">Copied</span>
+    </div>
+
     <script src="dashboard.js"></script>
 </body>
 
