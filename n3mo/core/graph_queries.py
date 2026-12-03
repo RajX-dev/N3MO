@@ -285,10 +285,10 @@ def fetch_call_sites(
             """
             SELECT source_symbol_id, resolved_symbol_id, line_number
             FROM calls
-            WHERE source_symbol_id = ANY(%s) AND resolved_symbol_id = ANY(%s)
+            WHERE source_symbol_id = ANY(%s::uuid[]) AND resolved_symbol_id = ANY(%s::uuid[])
             ORDER BY line_number
             """,
-            (src_ids, tgt_ids),
+            ([str(s) for s in src_ids], [str(t) for t in tgt_ids]),
         )
     return cur.fetchall()
 
