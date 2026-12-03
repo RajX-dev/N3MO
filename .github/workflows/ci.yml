@@ -20,16 +20,18 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U n3mo -d n3mo"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
 
     - name: Set up Python
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: '3.10'
 
@@ -51,12 +53,41 @@ jobs:
 
     - name: Run Pytest
       env:
-        POSTGRES_HOST: localhost
+        POSTGRES_HOST: 127.0.0.1
         POSTGRES_PORT: 5432
         POSTGRES_DB: n3mo
         POSTGRES_USER: n3mo
         POSTGRES_PASSWORD: n3mo
       run: |
-        PGPASSWORD=n3mo psql -h localhost -U n3mo -d n3mo -f db/schema.sql
-        pytest tests/
+        python - << 'EOF'
+        import os
+        import time
+        import psycopg2
+
+        with open("db/schema.sql", "r", encoding="utf-8") as f:
+            sql = f.read()
+
+        conn = None
+        for _ in range(15):
+            try:
+                conn = psycopg2.connect(
+                    host=os.environ["POSTGRES_HOST"],
+                    port=os.environ["POSTGRES_PORT"],
+                    dbname=os.environ["POSTGRES_DB"],
+                    user=os.environ["POSTGRES_USER"],
+                    password=os.environ["POSTGRES_PASSWORD"],
+                )
+                break
+            except psycopg2.OperationalError:
+                time.sleep(1)
+
+        assert conn is not None, "PostgreSQL failed to become ready"
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+            conn.commit()
+        finally:
+            conn.close()
+        EOF
+        pytest -v tests/
 

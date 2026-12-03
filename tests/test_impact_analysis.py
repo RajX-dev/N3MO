@@ -1,3 +1,4 @@
+import subprocess
 from unittest.mock import patch, MagicMock
 
 from n3mo.core.core_engine import (
@@ -97,16 +98,62 @@ def test_pr39_symbol_line_overlap_filters_out_untouched_functions():
     assert "extract_symbols" not in str(impacts.keys())
 
 
-def test_real_git_diff_hunks_on_pr39_commit():
+def test_real_git_diff_hunks_on_pr39_commit(tmp_path):
     """
-    Directly tests git diff parsing and symbol intersection on commit cd78352 in the repo.
+    Directly tests git diff parsing and symbol intersection using a real temporary git repo.
     """
-    diff_info = parse_diff_hunks(".", "cd78352~1", "cd78352")
-    assert "n3mo/core/symbol_extractor.py" in diff_info["changed_files"]
-    ranges = diff_info["head_ranges"]["n3mo/core/symbol_extractor.py"]
-    assert ranges == [(273, 277)]
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
 
-    syms, _, _ = extract_symbols("n3mo/core/symbol_extractor.py")
+    def run_git(*args):
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(repo_dir),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+    run_git("init")
+    run_git("config", "user.name", "N3MO Test")
+    run_git("config", "user.email", "test@n3mo.dev")
+
+    sample_file = repo_dir / "extractor.py"
+    sample_file.write_text(
+        "def helper_before():\n"
+        "    return 1\n\n"
+        "def visit_generic(node):\n"
+        "    name = node\n"
+        "    return name\n\n"
+        "def helper_after():\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    run_git("add", "extractor.py")
+    run_git("commit", "-m", "base commit")
+    base_sha = run_git("rev-parse", "HEAD").stdout.strip()
+
+    # Modify ONLY visit_generic
+    sample_file.write_text(
+        "def helper_before():\n"
+        "    return 1\n\n"
+        "def visit_generic(node):\n"
+        "    name = node or 'fallback'\n"
+        "    return name\n\n"
+        "def helper_after():\n"
+        "    return 2\n",
+        encoding="utf-8",
+    )
+    run_git("add", "extractor.py")
+    run_git("commit", "-m", "modify visit_generic only")
+    head_sha = run_git("rev-parse", "HEAD").stdout.strip()
+
+    diff_info = parse_diff_hunks(str(repo_dir), base_sha, head_sha)
+    assert "extractor.py" in diff_info["changed_files"]
+    ranges = diff_info["head_ranges"]["extractor.py"]
+    assert ranges == [(5, 5)]
+
+    syms, _, _ = extract_symbols(str(sample_file))
     modified_syms = []
     for s in syms:
         s_start = s.get("start_line", 0)
@@ -115,7 +162,7 @@ def test_real_git_diff_hunks_on_pr39_commit():
             modified_syms.append(s["name"])
 
     # Verified: exactly 1 function modified, 0 false positives
-    assert modified_syms == ["_visit_generic"]
+    assert modified_syms == ["visit_generic"]
 
 
 def test_merge_impacts_scoping_and_statuses():

@@ -12,6 +12,7 @@
 [![Python](https://img.shields.io/badge/python-3.10+-3776AB?style=for-the-badge&logo=python)](https://www.python.org)
 [![Docker](https://img.shields.io/badge/docker-required-2496ED?style=for-the-badge&logo=docker)](https://www.docker.com)
 [![Status](https://img.shields.io/badge/status-stable-brightgreen?style=for-the-badge)]()
+[![Pre-Incubated at DTU IIF](https://img.shields.io/badge/Pre--Incubated-DTU_IIF-0EA5E9?style=for-the-badge)](https://www.dtuiif.co.in)
 [![MCP Registry](https://img.shields.io/badge/MCP-Registry-purple?style=for-the-badge)](https://registry.modelcontextprotocol.io/?q=n3mo)
 
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/n3mo?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/n3mo)
@@ -580,7 +581,8 @@ Your sponsorship helps fund:
 
 ## 👨‍💻 Author
 
-**Raj Shekhar** — Delhi Technological University
+**Raj Shekhar** — Delhi Technological University  
+*Pre-incubated at **[DTU IIF](https://www.dtuiif.co.in)** (DTU Innovation & Incubation Foundation)*
 
 [![GitHub](https://img.shields.io/badge/GitHub-RajX--dev-181717?logo=github)](https://github.com/RajX-dev)
 [![Maintainer](https://img.shields.io/badge/GitHub-Maintainer_Community-2ea44f?logo=github&logoColor=white)](https://github.com/orgs/community/teams/maintainers)
