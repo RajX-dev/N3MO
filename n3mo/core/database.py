@@ -395,7 +395,7 @@ def release_connection(conn: Any) -> None:
 
 
 def ensure_project(name: str, repo_url: str) -> str:
-    """Ensure a project row exists for *repo_url* and return its ID."""
+    """Ensure a project row exists for *repo_url* and return its string ID."""
     conn = get_connection()
     is_sqlite = _is_sqlite_conn(conn)
     ph = "?" if is_sqlite else "%s"
