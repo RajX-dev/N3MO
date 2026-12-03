@@ -20,14 +20,17 @@ if sys.stdout.encoding != 'utf-8':
 #testing
 from n3mo.core.run_indexer import calculate_sha256, main as run_indexer
 from n3mo.core.database import (
-    get_connection,
-    release_connection,
-    get_file_hashes,
     ensure_project,
+    get_connection,
+    get_file_hashes,
+    is_postgres_configured,
+    release_connection,
 )
 
 @pytest.fixture(scope="module")
 def db_conn():
+    if not is_postgres_configured():
+        pytest.skip("PostgreSQL not configured locally; SQLite tests run in tests/test_sqlite_backend.py")
     conn = get_connection()
     try:
         with conn.cursor() as cur:

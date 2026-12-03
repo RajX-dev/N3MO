@@ -15,6 +15,12 @@ import json
 
 from n3mo.core.crawler import crawl_directory
 from n3mo.core.database import get_connection, release_connection
+from n3mo.core.graph_queries import (
+    fetch_blast_radius_rows,
+    fetch_call_sites,
+    fetch_changed_file_symbols,
+    fetch_project_id,
+)
 
 logger = logging.getLogger("n3mo.core_engine")
 
@@ -169,9 +175,7 @@ def get_project_id(repo_dir: str):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
-            cur.execute('SELECT id FROM projects WHERE repo_url = %s', (repo_dir,))
-            row = cur.fetchone()
-            return row[0] if row else None
+            return fetch_project_id(cur, repo_dir, conn=conn)
     finally:
         release_connection(conn)
 
@@ -182,25 +186,16 @@ def get_impact_for_changed_files(
     file_line_ranges: dict | None = None,
     added_files: set | None = None,
     deleted_files: set | None = None,
-    is_head: bool = True
+    is_head: bool = True,
+    max_depth: int = 3,
 ) -> dict:
     if not project_id or not changed_files:
         return {}
     conn = get_connection()
     impacts = {}
     try:
-        norm_changed = [f.replace('\\', '/') for f in changed_files]
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, name, file_path, start_line, end_line
-                FROM symbols
-                WHERE project_id = %s
-                  AND (file_path = ANY(%s) OR replace(file_path, '\\', '/') = ANY(%s))
-                """,
-                (project_id, changed_files, norm_changed)
-            )
-            symbols = cur.fetchall()
+            symbols = fetch_changed_file_symbols(cur, project_id, changed_files, conn=conn)
 
             symbols_to_analyze = []
             for (sym_id, name, file_path, start_line, end_line) in symbols:
@@ -231,59 +226,7 @@ def get_impact_for_changed_files(
                     symbols_to_analyze.append((sym_id, name, file_path, start_line))
 
             for (sym_id, name, file_path, start_line) in symbols_to_analyze:
-                query = """
-                WITH RECURSIVE impact_chain AS (
-                    -- Direct callers (depth 1)
-                    SELECT 
-                        c.source_symbol_id AS source_id,
-                        s.name AS source_name,
-                        s.file_path AS source_file,
-                        c.resolved_symbol_id AS target_id,
-                        target_sym.name AS target_name,
-                        1 AS depth,
-                        ARRAY[c.source_symbol_id] AS path,
-                        FALSE AS cycle
-                    FROM calls c
-                    JOIN symbols s ON c.source_symbol_id = s.id
-                    JOIN symbols target_sym ON c.resolved_symbol_id = target_sym.id
-                    WHERE c.resolved_symbol_id = %s
-                      AND c.source_symbol_id != %s
-                    GROUP BY c.source_symbol_id, s.name, s.file_path, c.resolved_symbol_id, target_sym.name
-
-                    UNION ALL
-
-                    -- Downstream callers (depth > 1)
-                    SELECT 
-                        c.source_symbol_id AS source_id,
-                        s.name AS source_name,
-                        s.file_path AS source_file,
-                        ic.source_id AS target_id,
-                        ic.source_name AS target_name,
-                        ic.depth + 1 AS depth,
-                        ic.path || c.source_symbol_id,
-                        c.source_symbol_id = ANY(ic.path)
-                    FROM impact_chain ic
-                    JOIN calls c ON c.resolved_symbol_id = ic.source_id
-                    JOIN symbols s ON c.source_symbol_id = s.id
-                    WHERE ic.depth < 3
-                      AND NOT ic.cycle
-                      AND c.source_symbol_id != ic.source_id
-                      AND NOT (c.source_symbol_id = ANY(ic.path))
-                    GROUP BY c.source_symbol_id, s.name, s.file_path, ic.source_id, ic.source_name, ic.depth, ic.path
-                )
-                SELECT 
-                    source_id,
-                    source_name,
-                    source_file,
-                    target_id,
-                    target_name,
-                    depth
-                FROM impact_chain
-                WHERE NOT cycle
-                ORDER BY depth ASC, source_file, source_name;
-                """
-                cur.execute(query, (sym_id, sym_id))
-                chain_rows = cur.fetchall()
+                chain_rows = fetch_blast_radius_rows(cur, sym_id, max_depth=max_depth, conn=conn)
 
                 # Deduplicate callers by (source_file, source_name)
                 caller_map: dict[tuple[str, str], dict] = {}
@@ -303,16 +246,7 @@ def get_impact_for_changed_files(
                 if caller_map:
                     src_ids = list({row[0] for row in chain_rows})
                     tgt_ids = list({row[3] for row in chain_rows})
-                    cur.execute(
-                        """
-                        SELECT source_symbol_id, resolved_symbol_id, line_number
-                        FROM calls
-                        WHERE source_symbol_id = ANY(%s) AND resolved_symbol_id = ANY(%s)
-                        ORDER BY line_number
-                        """,
-                        (src_ids, tgt_ids)
-                    )
-                    for (s_id, t_id, line_no) in cur.fetchall():
+                    for (s_id, t_id, line_no) in fetch_call_sites(cur, src_ids, tgt_ids, conn=conn):
                         for caller in caller_map.values():
                             if caller["source_id"] == str(s_id) and caller["target_id"] == str(t_id):
                                 if line_no and line_no not in caller["lines"]:
@@ -323,7 +257,8 @@ def get_impact_for_changed_files(
                     c["line"] = c["lines"][0] if c["lines"] else 0
                     formatted_callers.append(c)
 
-                sym_key = f"{file_path}::{name}"
+                norm_file_key = file_path.replace('\\', '/')
+                sym_key = f"{norm_file_key}::{name}"
                 impacts[sym_key] = {
                     "name": name,
                     "file_path": file_path,
@@ -546,6 +481,69 @@ def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int,
     markdown += '### 🔍 Impact Details\n\n'
     markdown += '\n'.join(details_sections)
     return markdown
+
+
+def build_diff_impact_report(
+    merged_impacts: dict,
+    repo_name: str,
+    base_ref: str = "main",
+    head_ref: str = "HEAD",
+    changed_files: list[str] | None = None,
+    total_lines: int = 0,
+    backend: str = "sqlite",
+) -> dict:
+    """Build canonical N3MO v1 JSON report for CLI, GitHub Action, MCP, and API v1."""
+    sorted_symbols = sorted(
+        merged_impacts.values(),
+        key=lambda x: (x.get("status", ""), x.get("file_path", ""), x.get("name", "")),
+    )
+
+    unique_impacted_files: set[str] = set()
+    total_direct = 0
+    total_callers = 0
+    symbol_entries = []
+
+    for data in sorted_symbols:
+        callers = data.get("callers", [])
+        direct = [c for c in callers if c.get("depth") == 1]
+        total_direct += len(direct)
+        total_callers += len(callers)
+        for c in callers:
+            if c.get("file_path"):
+                unique_impacted_files.add(c["file_path"].replace("\\", "/"))
+
+        symbol_entries.append(
+            {
+                "name": data.get("name", ""),
+                "status": data.get("status", "Modified"),
+                "file_path": (data.get("file_path") or "").replace("\\", "/"),
+                "line": data.get("line", 0),
+                "direct_caller_count": len(direct),
+                "total_caller_count": len(callers),
+                "callers": callers,
+            }
+        )
+
+    return {
+        "schema_version": "1.0",
+        "backend": backend,
+        "repo": repo_name,
+        "base_ref": base_ref,
+        "head_ref": head_ref,
+        "changed_files": [f.replace("\\", "/") for f in (changed_files or [])],
+        "summary": {
+            "changed_symbols": len(symbol_entries),
+            "direct_callers": total_direct,
+            "total_impacted_callers": total_callers,
+            "impacted_files": sorted(unique_impacted_files),
+        },
+        "symbols": symbol_entries,
+        "impacted_tests": [],
+        "contract_breaks": [],
+        "verification": {"status": "not_run", "checks": []},
+        "mermaid": generate_mermaid_graph(merged_impacts),
+        "markdown": format_impact_markdown(merged_impacts, repo_name, 0, total_lines),
+    }
 
 
 def post_github_comment(repo_name: str, pr_number: int, body_markdown: str, installation_id: str | int | None = None) -> dict:

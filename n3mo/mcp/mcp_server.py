@@ -10,7 +10,17 @@ import logging
 import os
 from typing import List, Any
 
-from psycopg2 import OperationalError
+from n3mo.core.database import DatabaseConnectionError as OperationalError
+from n3mo.core.database import get_db_backend, use_sqlite_target
+from n3mo.core.graph_queries import (
+    fetch_blast_radius_rows,
+    fetch_call_sites,
+    fetch_file_symbols,
+    fetch_forward_dependencies,
+    fetch_project_id,
+    fetch_symbol_definitions,
+    fetch_target_symbols,
+)
 
 # Setup simple logger
 logger = logging.getLogger("n3mo.mcp")
@@ -21,13 +31,13 @@ types: Any = None
 server: Any = None
 
 DATABASE_UNREACHABLE_MESSAGE = (
-    "N3MO database is unreachable. Please ensure you have run "
-    "`docker compose up -d` in the N3MO directory."
+    "N3MO database is unreachable. Locally, N3MO uses zero-Docker SQLite (.n3mo/n3mo.db); "
+    "if using PostgreSQL mode, ensure PostgreSQL/Docker is running."
 )
 
 
 def _get_db_connection():
-    """Return a database connection, retrying once after starting services."""
+    """Return a database connection, retrying Postgres container startup when applicable."""
     from n3mo.core.database import get_connection
 
     try:
@@ -275,14 +285,9 @@ if Server is not None:
         Execute tool calls requested by the LLM agent.
         """
 
-        def get_project_id(cur, project_path):
-            cur.execute("SELECT id FROM projects WHERE repo_url = %s", (project_path,))
-            proj = cur.fetchone()
-            if not proj:
-                project_name = os.path.basename(project_path)
-                cur.execute("SELECT id FROM projects WHERE name = %s", (project_name,))
-                proj = cur.fetchone()
-            return proj[0] if proj else None
+        def get_project_id(cur, project_path, conn=None):
+            fallback = os.path.basename(project_path)
+            return fetch_project_id(cur, project_path, fallback_name=fallback, conn=conn)
 
         if name == "n3mo_index":
             project_path = arguments.get("project_path") or os.getenv("TARGET_CODE_DIR") or os.getcwd()
@@ -291,8 +296,14 @@ if Server is not None:
             
 
             try:
+                import asyncio
                 from n3mo.core.run_indexer import run_indexer_for_path
-                success, message = run_indexer_for_path(project_path)
+                success, message = await asyncio.to_thread(
+                    run_indexer_for_path,
+                    project_path,
+                    quiet=True,
+                    in_process=True,
+                )
                 return [types.TextContent(type="text", text=message)]
             except Exception as e:
                 return [types.TextContent(type="text", text=f"Error indexing workspace: {e}")]
@@ -304,199 +315,129 @@ if Server is not None:
             project_path = arguments.get("project_path") or os.getenv("TARGET_CODE_DIR") or os.getcwd()
 
             from n3mo.core.database import release_connection
-            conn = None
-            try:
-                conn = _get_db_connection()
-            except OperationalError:
-                return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
-            except Exception as ex:
-                return [types.TextContent(type="text", text=f"Error: {ex}")]
+            with use_sqlite_target(project_path):
+                conn = None
+                try:
+                    conn = _get_db_connection()
+                except OperationalError:
+                    return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
+                except Exception as ex:
+                    return [types.TextContent(type="text", text=f"Error: {ex}")]
 
-            try:
-                with conn.cursor() as cur:
-                    project_id = get_project_id(cur, project_path)
-                    if not project_id:
-                        return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
+                try:
+                    with conn.cursor() as cur:
+                        project_id = get_project_id(cur, project_path, conn=conn)
+                        if not project_id:
+                            return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
 
-                    if file_path:
-                        norm_fpath = file_path.replace('\\', '/')
-                        cur.execute(
-                            """
-                            SELECT id, name, file_path, start_line
-                            FROM symbols
-                            WHERE name = %s AND project_id = %s
-                              AND (file_path = %s OR replace(file_path, '\\', '/') LIKE %s)
-                            ORDER BY start_line ASC
-                            """,
-                            (symbol_name, project_id, file_path, f"%{norm_fpath}%")
+                        targets = fetch_target_symbols(
+                            cur,
+                            project_id,
+                            str(symbol_name),
+                            file_path=file_path,
+                            order_by_call_count=False,
+                            conn=conn,
                         )
-                    else:
-                        cur.execute(
-                            "SELECT id, name, file_path, start_line FROM symbols WHERE name = %s AND project_id = %s ORDER BY file_path, start_line ASC",
-                            (symbol_name, project_id)
-                        )
-                    targets = cur.fetchall()
 
-                    if not targets:
-                        return [
-                            types.TextContent(
-                                type="text",
-                                text=f"Symbol '{symbol_name}' not found in the index for this workspace."
-                            )
-                        ]
+                        if not targets:
+                            return [
+                                types.TextContent(
+                                    type="text",
+                                    text=f"Symbol '{symbol_name}' not found in the index for this workspace."
+                                )
+                            ]
 
-                    if len(targets) > 1 and not file_path:
-                        candidates = "\n".join(f"- `{name}` at `{fpath}:{sline}`" for _, name, fpath, sline in targets)
-                        return [
-                            types.TextContent(
-                                type="text",
-                                text=f"Found {len(targets)} symbols named '{symbol_name}'. Please specify 'file_path' to choose one:\n{candidates}"
-                            )
-                        ]
+                        if len(targets) > 1 and not file_path:
+                            candidates = "\n".join(f"- `{name}` at `{fpath}:{sline}`" for _, name, fpath, sline in targets)
+                            return [
+                                types.TextContent(
+                                    type="text",
+                                    text=f"Found {len(targets)} symbols named '{symbol_name}'. Please specify 'file_path' to choose one:\n{candidates}"
+                                )
+                            ]
 
-                    target_id, real_name, target_file, target_start_line = targets[0]
+                        target_id, real_name, target_file, target_start_line = targets[0]
 
-                    query = """
-                    WITH RECURSIVE impact_chain AS (
-                        -- Direct callers (depth 1)
-                        SELECT 
-                            c.source_symbol_id AS source_id,
-                            s.name AS source_name,
-                            s.file_path AS source_file,
-                            c.resolved_symbol_id AS target_id,
-                            target_sym.name AS target_name,
-                            1 AS depth,
-                            ARRAY[c.source_symbol_id] AS path,
-                            FALSE AS cycle
-                        FROM calls c
-                        JOIN symbols s ON c.source_symbol_id = s.id
-                        JOIN symbols target_sym ON c.resolved_symbol_id = target_sym.id
-                        WHERE c.resolved_symbol_id = %s
-                          AND c.source_symbol_id != %s
-                        GROUP BY c.source_symbol_id, s.name, s.file_path, c.resolved_symbol_id, target_sym.name
+                        chain_rows = fetch_blast_radius_rows(cur, target_id, max_depth=depth, conn=conn)
 
-                        UNION ALL
+                        if not chain_rows:
+                            return [
+                                types.TextContent(
+                                    type="text",
+                                    text=f"◈ IMPACT ANALYSIS FOR: {real_name}\n"
+                                         f"  Location: {target_file}:{target_start_line}\n"
+                                         f"  Depth: <= {depth}\n"
+                                         f"{'=' * 60}\n"
+                                         f"Safe to change - no callers found in the database."
+                                )
+                            ]
 
-                        -- Downstream callers
-                        SELECT 
-                            c.source_symbol_id AS source_id,
-                            s.name AS source_name,
-                            s.file_path AS source_file,
-                            ic.source_id AS target_id,
-                            ic.source_name AS target_name,
-                            ic.depth + 1 AS depth,
-                            ic.path || c.source_symbol_id,
-                            c.source_symbol_id = ANY(ic.path)
-                        FROM impact_chain ic
-                        JOIN calls c ON c.resolved_symbol_id = ic.source_id
-                        JOIN symbols s ON c.source_symbol_id = s.id
-                        WHERE ic.depth < %s
-                          AND NOT ic.cycle
-                          AND c.source_symbol_id != ic.source_id
-                          AND NOT (c.source_symbol_id = ANY(ic.path))
-                        GROUP BY c.source_symbol_id, s.name, s.file_path, ic.source_id, ic.source_name, ic.depth, ic.path
-                    )
-                    SELECT 
-                        source_id,
-                        source_name,
-                        source_file,
-                        target_id,
-                        target_name,
-                        depth
-                    FROM impact_chain
-                    WHERE NOT cycle
-                    ORDER BY depth ASC, source_file, source_name;
-                    """
-                    cur.execute(query, (target_id, target_id, depth))
-                    chain_rows = cur.fetchall()
+                        # Format the results
+                        caller_map: dict[tuple[str, str], dict] = {}
+                        for (src_id, src_name, src_file, tgt_id, tgt_name, d) in chain_rows:
+                            src_key = (src_file, src_name)
+                            if src_key not in caller_map or d < caller_map[src_key]["depth"]:
+                                caller_map[src_key] = {
+                                    "source_id": str(src_id),
+                                    "source": src_name,
+                                    "file_path": src_file,
+                                    "target_id": str(tgt_id),
+                                    "target": tgt_name,
+                                    "depth": d,
+                                    "lines": []
+                                }
 
-                    if not chain_rows:
-                        return [
-                            types.TextContent(
-                                type="text",
-                                text=f"◈ IMPACT ANALYSIS FOR: {real_name}\n"
-                                     f"  Location: {target_file}:{target_start_line}\n"
-                                     f"  Depth: <= {depth}\n"
-                                     f"{'=' * 60}\n"
-                                     f"Safe to change - no callers found in the database."
-                            )
-                        ]
+                        src_ids = list({row[0] for row in chain_rows})
+                        tgt_ids = list({row[3] for row in chain_rows})
+                        for (s_id, t_id, line_no) in fetch_call_sites(cur, src_ids, tgt_ids, conn=conn):
+                            for caller in caller_map.values():
+                                if caller["source_id"] == str(s_id) and caller["target_id"] == str(t_id):
+                                    if line_no and line_no not in caller["lines"]:
+                                        caller["lines"].append(line_no)
 
-                    # Format the results
-                    caller_map: dict[tuple[str, str], dict] = {}
-                    for (src_id, src_name, src_file, tgt_id, tgt_name, d) in chain_rows:
-                        src_key = (src_file, src_name)
-                        if src_key not in caller_map or d < caller_map[src_key]["depth"]:
-                            caller_map[src_key] = {
-                                "source_id": str(src_id),
-                                "source": src_name,
-                                "file_path": src_file,
-                                "target_id": str(tgt_id),
-                                "target": tgt_name,
-                                "depth": d,
-                                "lines": []
-                            }
+                        formatted_callers = sorted(caller_map.values(), key=lambda x: (x["depth"], x["file_path"], x["source"]))
+                        direct = [c for c in formatted_callers if c["depth"] == 1]
+                        ripple = [c for c in formatted_callers if c["depth"] > 1]
 
-                    src_ids = list({row[0] for row in chain_rows})
-                    tgt_ids = list({row[3] for row in chain_rows})
-                    cur.execute(
-                        """
-                        SELECT source_symbol_id, resolved_symbol_id, line_number
-                        FROM calls
-                        WHERE source_symbol_id = ANY(%s) AND resolved_symbol_id = ANY(%s)
-                        ORDER BY line_number
-                        """,
-                        (src_ids, tgt_ids)
-                    )
-                    for (s_id, t_id, line_no) in cur.fetchall():
-                        for caller in caller_map.values():
-                            if caller["source_id"] == str(s_id) and caller["target_id"] == str(t_id):
-                                if line_no and line_no not in caller["lines"]:
-                                    caller["lines"].append(line_no)
+                        output_lines = []
+                        output_lines.append(f"◈ IMPACT ANALYSIS FOR: {real_name}")
+                        output_lines.append(f"  Location: {target_file}:{target_start_line}")
+                        output_lines.append(f"  Depth: <= {depth}")
+                        output_lines.append("=" * 60)
 
-                    formatted_callers = sorted(caller_map.values(), key=lambda x: (x["depth"], x["file_path"], x["source"]))
-                    direct = [c for c in formatted_callers if c["depth"] == 1]
-                    ripple = [c for c in formatted_callers if c["depth"] > 1]
+                        if direct:
+                            output_lines.append(f"\n◉ Direct Callers ({len(direct)} unique symbols):")
+                            for c in direct:
+                                lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
+                                if len(c['lines']) > 5:
+                                    lines_preview += '...'
+                                line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
+                                output_lines.append(f"  ▸ {c['source']:<28} {c['file_path']}{line_label}")
 
-                    output_lines = []
-                    output_lines.append(f"◈ IMPACT ANALYSIS FOR: {real_name}")
-                    output_lines.append(f"  Location: {target_file}:{target_start_line}")
-                    output_lines.append(f"  Depth: <= {depth}")
-                    output_lines.append("=" * 60)
+                        if ripple:
+                            output_lines.append(f"\n◎ Downstream Ripple Effects ({len(ripple)} unique symbols):")
+                            for c in ripple:
+                                indent = "    " * (c["depth"] - 1)
+                                lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
+                                if len(c['lines']) > 5:
+                                    lines_preview += '...'
+                                line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
+                                output_lines.append(f"  {indent}╰─▸ {c['source']:<26} {c['file_path']}{line_label}")
 
-                    if direct:
-                        output_lines.append(f"\n◉ Direct Callers ({len(direct)} unique symbols):")
-                        for c in direct:
-                            lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
-                            if len(c['lines']) > 5:
-                                lines_preview += '...'
-                            line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
-                            output_lines.append(f"  ▸ {c['source']:<28} {c['file_path']}{line_label}")
+                        output_lines.append("=" * 60)
+                        output_lines.append(f"Total impacted unique callers: {len(formatted_callers)}")
 
-                    if ripple:
-                        output_lines.append(f"\n◎ Downstream Ripple Effects ({len(ripple)} unique symbols):")
-                        for c in ripple:
-                            indent = "    " * (c["depth"] - 1)
-                            lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
-                            if len(c['lines']) > 5:
-                                lines_preview += '...'
-                            line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
-                            output_lines.append(f"  {indent}╰─▸ {c['source']:<26} {c['file_path']}{line_label}")
+                        mermaid_chart = _generate_single_symbol_mermaid(real_name, target_file, formatted_callers)
+                        if mermaid_chart:
+                            output_lines.append("\n" + mermaid_chart)
 
-                    output_lines.append("=" * 60)
-                    output_lines.append(f"Total impacted unique callers: {len(formatted_callers)}")
+                        return [types.TextContent(type="text", text="\n".join(output_lines))]
 
-                    mermaid_chart = _generate_single_symbol_mermaid(real_name, target_file, formatted_callers)
-                    if mermaid_chart:
-                        output_lines.append("\n" + mermaid_chart)
-
-                    return [types.TextContent(type="text", text="\n".join(output_lines))]
-
-            except Exception as e:
-                return [types.TextContent(type="text", text=f"Error running impact analysis: {e}")]
-            finally:
-                if conn:
-                    release_connection(conn)
+                except Exception as e:
+                    return [types.TextContent(type="text", text=f"Error running impact analysis: {e}")]
+                finally:
+                    if conn:
+                        release_connection(conn)
 
         elif name == "n3mo_diff_impact":
             base_ref = arguments.get("base_ref") or "main"
@@ -511,215 +452,189 @@ if Server is not None:
                 format_impact_markdown
             )
 
-            conn = None
-            try:
-                conn = _get_db_connection()
-            except OperationalError:
-                return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
-            except Exception as ex:
-                return [types.TextContent(type="text", text=f"Error: {ex}")]
+            with use_sqlite_target(project_path):
+                conn = None
+                try:
+                    conn = _get_db_connection()
+                except OperationalError:
+                    return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
+                except Exception as ex:
+                    return [types.TextContent(type="text", text=f"Error: {ex}")]
 
-            try:
-                with conn.cursor() as cur:
-                    project_id = get_project_id(cur, project_path)
-                    if not project_id:
-                        return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run n3mo_index first.")]
+                try:
+                    with conn.cursor() as cur:
+                        project_id = get_project_id(cur, project_path, conn=conn)
+                        if not project_id:
+                            return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run n3mo_index first.")]
 
-                    try:
-                        diff_info = parse_diff_hunks(project_path, base_ref, head_ref)
-                    except Exception as diff_err:
-                        return [types.TextContent(type="text", text=f"Git diff failed between '{base_ref}' and '{head_ref}': {diff_err}")]
+                        try:
+                            diff_info = parse_diff_hunks(project_path, base_ref, head_ref)
+                        except Exception as diff_err:
+                            return [types.TextContent(type="text", text=f"Git diff failed between '{base_ref}' and '{head_ref}': {diff_err}")]
 
-                    changed_files = diff_info.get("changed_files", [])
-                    if not changed_files:
-                        return [types.TextContent(type="text", text=f"✓ No code differences detected between '{base_ref}' and '{head_ref}'.")]
+                        changed_files = diff_info.get("changed_files", [])
+                        if not changed_files:
+                            return [types.TextContent(type="text", text=f"✓ No code differences detected between '{base_ref}' and '{head_ref}'.")]
 
-                    base_impacts = get_impact_for_changed_files(
-                        project_id,
-                        changed_files,
-                        file_line_ranges=diff_info.get("base_ranges", {}),
-                        added_files=diff_info.get("added_files", set()),
-                        deleted_files=diff_info.get("deleted_files", set()),
-                        is_head=False
-                    )
+                        base_impacts = get_impact_for_changed_files(
+                            project_id,
+                            changed_files,
+                            file_line_ranges=diff_info.get("base_ranges", {}),
+                            added_files=diff_info.get("added_files", set()),
+                            deleted_files=diff_info.get("deleted_files", set()),
+                            is_head=False
+                        )
 
-                    head_impacts = get_impact_for_changed_files(
-                        project_id,
-                        changed_files,
-                        file_line_ranges=diff_info.get("head_ranges", {}),
-                        added_files=diff_info.get("added_files", set()),
-                        deleted_files=diff_info.get("deleted_files", set()),
-                        is_head=True
-                    )
+                        head_impacts = get_impact_for_changed_files(
+                            project_id,
+                            changed_files,
+                            file_line_ranges=diff_info.get("head_ranges", {}),
+                            added_files=diff_info.get("added_files", set()),
+                            deleted_files=diff_info.get("deleted_files", set()),
+                            is_head=True
+                        )
 
-                    merged = merge_impacts(base_impacts, head_impacts)
-                    report = format_impact_markdown(merged, os.path.basename(project_path), 0, 0)
-                    return [types.TextContent(type="text", text=report)]
+                        merged = merge_impacts(base_impacts, head_impacts)
+                        report = format_impact_markdown(merged, os.path.basename(project_path), 0, 0)
+                        return [types.TextContent(type="text", text=report)]
 
-            except Exception as e:
-                return [types.TextContent(type="text", text=f"Error analyzing diff impact: {e}")]
-            finally:
-                if conn:
-                    release_connection(conn)
+                except Exception as e:
+                    return [types.TextContent(type="text", text=f"Error analyzing diff impact: {e}")]
+                finally:
+                    if conn:
+                        release_connection(conn)
 
         elif name == "n3mo_search_symbol":
             symbol_name = arguments.get("symbol_name")
             project_path = arguments.get("project_path") or os.getenv("TARGET_CODE_DIR") or os.getcwd()
             from n3mo.core.database import release_connection
-            conn = None
-            try:
-                conn = _get_db_connection()
-            except OperationalError:
-                return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
-            except Exception as ex:
-                return [types.TextContent(type="text", text=f"Error: {ex}")]
-            try:
-                with conn.cursor() as cur:
-                    project_id = get_project_id(cur, project_path)
-                    if not project_id:
-                        return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
-                    
+            with use_sqlite_target(project_path):
+                conn = None
+                try:
+                    conn = _get_db_connection()
+                except OperationalError:
+                    return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
+                except Exception as ex:
+                    return [types.TextContent(type="text", text=f"Error: {ex}")]
+                try:
+                    with conn.cursor() as cur:
+                        project_id = get_project_id(cur, project_path, conn=conn)
+                        if not project_id:
+                            return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
 
-                    cur.execute(
-                        "SELECT name, file_path, kind, signature, start_line FROM symbols WHERE name = %s AND project_id = %s",
-                        (symbol_name, project_id)
-                    )
-                    results = cur.fetchall()
-                    if not results:
-                        return [types.TextContent(type="text", text=f"Symbol '{symbol_name}' not found.")]
-                    
+                        results = fetch_symbol_definitions(cur, project_id, str(symbol_name), conn=conn)
+                        if not results:
+                            return [types.TextContent(type="text", text=f"Symbol '{symbol_name}' not found.")]
 
-                    out = [f"Found {len(results)} definitions for '{symbol_name}':"]
-                    for sym_name, file_path, kind, sig, line in results:
-                        out.append(f"- {kind} {sym_name} at {file_path}:{line}")
-                        if sig:
-                            out.append(f"  Signature: {sig}")
-                    return [types.TextContent(type="text", text="\n".join(out))]
-            except Exception as e:
-                return [types.TextContent(type="text", text=f"Error searching symbol: {e}")]
-            finally:
-                if conn:
-                    release_connection(conn)
+                        out = [f"Found {len(results)} definitions for '{symbol_name}':"]
+                        for sym_name, file_path, kind, sig, line in results:
+                            out.append(f"- {kind} {sym_name} at {file_path}:{line}")
+                            if sig:
+                                out.append(f"  Signature: {sig}")
+                        return [types.TextContent(type="text", text="\n".join(out))]
+                except Exception as e:
+                    return [types.TextContent(type="text", text=f"Error searching symbol: {e}")]
+                finally:
+                    if conn:
+                        release_connection(conn)
 
         elif name == "n3mo_get_dependencies":
             symbol_name = arguments.get("symbol_name")
             file_path = arguments.get("file_path")
             project_path = arguments.get("project_path") or os.getenv("TARGET_CODE_DIR") or os.getcwd()
             from n3mo.core.database import release_connection
-            conn = None
-            try:
-                conn = _get_db_connection()
-            except OperationalError:
-                return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
-            except Exception as ex:
-                return [types.TextContent(type="text", text=f"Error: {ex}")]
-            try:
-                with conn.cursor() as cur:
-                    project_id = get_project_id(cur, project_path)
-                    if not project_id:
-                        return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
-                    
-                    if file_path:
-                        norm_fpath = file_path.replace('\\', '/')
-                        cur.execute(
-                            """
-                            SELECT id, file_path, start_line, name
-                            FROM symbols
-                            WHERE name = %s AND project_id = %s
-                              AND (file_path = %s OR replace(file_path, '\\', '/') LIKE %s)
-                            ORDER BY start_line ASC
-                            """,
-                            (symbol_name, project_id, file_path, f"%{norm_fpath}%")
+            with use_sqlite_target(project_path):
+                conn = None
+                try:
+                    conn = _get_db_connection()
+                except OperationalError:
+                    return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
+                except Exception as ex:
+                    return [types.TextContent(type="text", text=f"Error: {ex}")]
+                try:
+                    with conn.cursor() as cur:
+                        project_id = get_project_id(cur, project_path, conn=conn)
+                        if not project_id:
+                            return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
+
+                        targets = fetch_target_symbols(
+                            cur,
+                            project_id,
+                            str(symbol_name),
+                            file_path=file_path,
+                            order_by_call_count=False,
+                            conn=conn,
                         )
-                    else:
-                        cur.execute(
-                            "SELECT id, file_path, start_line, name FROM symbols WHERE name = %s AND project_id = %s ORDER BY file_path, start_line ASC",
-                            (symbol_name, project_id)
-                        )
-                    targets = cur.fetchall()
 
-                    if not targets:
-                        return [types.TextContent(type="text", text=f"Symbol '{symbol_name}' not found.")]
+                        if not targets:
+                            return [types.TextContent(type="text", text=f"Symbol '{symbol_name}' not found.")]
 
-                    if len(targets) > 1 and not file_path:
-                        candidates = "\n".join(f"- `{sym}` at `{fpath}:{sline}`" for _, fpath, sline, sym in targets)
-                        return [
-                            types.TextContent(
-                                type="text",
-                                text=f"Found {len(targets)} symbols named '{symbol_name}'. Please specify 'file_path' to choose one:\n{candidates}"
-                            )
-                        ]
+                        if len(targets) > 1 and not file_path:
+                            candidates = "\n".join(f"- `{sym}` at `{fpath}:{sline}`" for _, sym, fpath, sline in targets)
+                            return [
+                                types.TextContent(
+                                    type="text",
+                                    text=f"Found {len(targets)} symbols named '{symbol_name}'. Please specify 'file_path' to choose one:\n{candidates}"
+                                )
+                            ]
 
-                    target_id, target_file, target_line, real_name = targets[0]
+                        target_id, real_name, target_file, target_line = targets[0]
 
-                    query = '''
-                    SELECT c.call_name, c.line_number, s.file_path, s.name, s.kind
-                    FROM calls c
-                    LEFT JOIN symbols s ON c.resolved_symbol_id = s.id
-                    WHERE c.source_symbol_id = %s
-                    ORDER BY c.line_number ASC
-                    '''
-                    cur.execute(query, (target_id,))
-                    results = cur.fetchall()
+                        results = fetch_forward_dependencies(cur, target_id, conn=conn)
 
-                    if not results:
-                        return [types.TextContent(type="text", text=f"'{real_name}' ({target_file}:{target_line}) makes no external calls (or none were resolved).")]
+                        if not results:
+                            return [types.TextContent(type="text", text=f"'{real_name}' ({target_file}:{target_line}) makes no external calls (or none were resolved).")]
 
-                    out = [f"Dependencies called by '{real_name}' ({target_file}:{target_line}):"]
-                    for call_name, line, resolved_file, resolved_name, resolved_kind in results:
-                        if resolved_name:
-                            out.append(f"- Line {line}: Calls {resolved_kind} '{resolved_name}' (resolved to {resolved_file})")
-                        else:
-                            out.append(f"- Line {line}: Calls '{call_name}' (unresolved)")
-                    return [types.TextContent(type="text", text="\n".join(out))]
-            except Exception as e:
-                return [types.TextContent(type="text", text=f"Error getting dependencies: {e}")]
-            finally:
-                if conn:
-                    release_connection(conn)
+                        out = [f"Dependencies called by '{real_name}' ({target_file}:{target_line}):"]
+                        for call_name, line, resolved_file, resolved_name, resolved_kind in results:
+                            if resolved_name:
+                                out.append(f"- Line {line}: Calls {resolved_kind} '{resolved_name}' (resolved to {resolved_file})")
+                            else:
+                                out.append(f"- Line {line}: Calls '{call_name}' (unresolved)")
+                        return [types.TextContent(type="text", text="\n".join(out))]
+                except Exception as e:
+                    return [types.TextContent(type="text", text=f"Error getting dependencies: {e}")]
+                finally:
+                    if conn:
+                        release_connection(conn)
 
         elif name == "n3mo_get_file_symbols":
             file_path = arguments.get("file_path")
             project_path = arguments.get("project_path") or os.getenv("TARGET_CODE_DIR") or os.getcwd()
             from n3mo.core.database import release_connection
-            conn = None
-            try:
-                conn = _get_db_connection()
-            except OperationalError:
-                return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
-            except Exception as ex:
-                return [types.TextContent(type="text", text=f"Error: {ex}")]
-            try:
-                with conn.cursor() as cur:
-                    project_id = get_project_id(cur, project_path)
-                    if not project_id:
-                        return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
-                    
+            with use_sqlite_target(project_path):
+                conn = None
+                try:
+                    conn = _get_db_connection()
+                except OperationalError:
+                    return [types.TextContent(type="text", text=DATABASE_UNREACHABLE_MESSAGE)]
+                except Exception as ex:
+                    return [types.TextContent(type="text", text=f"Error: {ex}")]
+                try:
+                    with conn.cursor() as cur:
+                        project_id = get_project_id(cur, project_path, conn=conn)
+                        if not project_id:
+                            return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
 
-                    cur.execute(
-                        "SELECT name, kind, signature, start_line, end_line FROM symbols WHERE file_path LIKE %s AND project_id = %s ORDER BY start_line ASC",
-                        ('%' + str(file_path) + '%', project_id)
-                    )
-                    results = cur.fetchall()
-                    
+                        results = fetch_file_symbols(cur, project_id, str(file_path), conn=conn)
 
-                    if not results:
-                        return [types.TextContent(type="text", text=f"No symbols found in file matching '{file_path}'.")]
-                    
+                        if not results:
+                            return [types.TextContent(type="text", text=f"No symbols found in file matching '{file_path}'.")]
 
-                    out = [f"Symbols defined in '{file_path}':"]
-                    for name, kind, sig, start, end in results:
-                        line_info = f"L{start}-L{end}" if end else f"L{start}"
-                        out.append(f"- [{line_info}] {kind} {name}")
-                        if sig:
-                            out.append(f"  {sig}")
-                    return [types.TextContent(type="text", text="\n".join(out))]
-            except Exception as e:
-                return [types.TextContent(type="text", text=f"Error getting file symbols: {e}")]
-            finally:
-                if conn:
-                    release_connection(conn)
+                        out = [f"Symbols defined in '{file_path}':"]
+                        for name, kind, sig, start, end in results:
+                            line_info = f"L{start}-L{end}" if end else f"L{start}"
+                            out.append(f"- [{line_info}] {kind} {name}")
+                            if sig:
+                                out.append(f"  {sig}")
+                        return [types.TextContent(type="text", text="\n".join(out))]
+                except Exception as e:
+                    return [types.TextContent(type="text", text=f"Error getting file symbols: {e}")]
+                finally:
+                    if conn:
+                        release_connection(conn)
 
+        logger.debug("Active MCP DB backend: %s", get_db_backend())
         raise ValueError(f"Unknown tool: {name}")
 
 

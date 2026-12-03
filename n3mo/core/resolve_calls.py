@@ -6,8 +6,12 @@
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
 import logging
-from psycopg2.extras import execute_values
-from n3mo.core.database import get_connection, release_connection
+from n3mo.core.database import (
+    bulk_update_call_resolutions,
+    get_connection,
+    release_connection,
+)
+from n3mo.core.graph_queries import cursor_is_sqlite, placeholder
 from n3mo.core.resolve_imports import get_candidate_file_paths
 
 logger = logging.getLogger("n3mo")
@@ -17,9 +21,11 @@ def resolve_call_links(project_id):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            is_sqlite = cursor_is_sqlite(cur, conn)
+            ph = placeholder(cur, conn)
             # 1. Fetch all symbols in the project
             cur.execute(
-                "SELECT id, name, file_path, parent_id FROM symbols WHERE project_id = %s",
+                f"SELECT id, name, file_path, parent_id FROM symbols WHERE project_id = {ph}",
                 (project_id,)
             )
             symbols_rows = cur.fetchall()
@@ -50,7 +56,7 @@ def resolve_call_links(project_id):
 
             # 2. Fetch all resolved imports
             cur.execute(
-                "SELECT file_path, module, name, alias, resolved_symbol_id FROM imports WHERE project_id = %s",
+                f"SELECT file_path, module, name, alias, resolved_symbol_id FROM imports WHERE project_id = {ph}",
                 (project_id,)
             )
             imports_rows = cur.fetchall()
@@ -75,7 +81,7 @@ def resolve_call_links(project_id):
 
             # 3. Fetch all calls
             cur.execute(
-                "SELECT id, source_symbol_id, call_name, line_number FROM calls WHERE project_id = %s",
+                f"SELECT id, source_symbol_id, call_name, line_number FROM calls WHERE project_id = {ph}",
                 (project_id,)
             )
             calls_rows = cur.fetchall()
@@ -140,13 +146,7 @@ def resolve_call_links(project_id):
             
             # 4. Write back to database in bulk
             if resolved_calls:
-                update_query = """
-                UPDATE calls AS c 
-                SET resolved_symbol_id = v.resolved_id::uuid 
-                FROM (VALUES %s) AS v(resolved_id, call_id)
-                WHERE c.id = v.call_id::uuid;
-                """
-                execute_values(cur, update_query, resolved_calls)
+                bulk_update_call_resolutions(cur, resolved_calls, is_sqlite)
                 conn.commit()
                 logger.info(f"🔗 Resolved {len(resolved_calls)} calls using scope-aware analysis.")
             else:

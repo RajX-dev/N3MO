@@ -10,7 +10,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/n3mo?style=for-the-badge&logo=pypi&logoColor=white)](https://pypi.org/project/n3mo/)
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-green?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10+-3776AB?style=for-the-badge&logo=python)](https://www.python.org)
-[![Docker](https://img.shields.io/badge/docker-required-2496ED?style=for-the-badge&logo=docker)](https://www.docker.com)
+[![Zero Docker](https://img.shields.io/badge/SQLite-Zero_Docker_Default-0F766E?style=for-the-badge&logo=sqlite&logoColor=white)](#installation)
 [![Status](https://img.shields.io/badge/status-stable-brightgreen?style=for-the-badge)]()
 [![Pre-Incubated at DTU IIF](https://img.shields.io/badge/Pre--Incubated-DTU_IIF-0EA5E9?style=for-the-badge)](https://www.dtuiif.co.in)
 [![MCP Registry](https://img.shields.io/badge/MCP-Registry-purple?style=for-the-badge)](https://registry.modelcontextprotocol.io/?q=n3mo)
@@ -26,9 +26,9 @@
 
 > *"Text diffs are the source of all code review anxiety. A developer modifies a core utility, and the reviewer has to spend an hour mentally tracing downstream services to guess if it's safe to merge. N3MO replaces human guesswork with hard math."* 
 > 
-> **[Deploy the GitHub Webhook Instantly at n3mo.shop →](https://n3mo.shop)**
+> **[Automate PR blast-radius checks & commercial licensing at n3mo.shop →](https://n3mo.shop)**
 
-**📜 Licensed under PolyForm Noncommercial 1.0.0** — Source available for noncommercial use. • [Need commercial use? **Get a commercial license →**](https://n3mo.shop)
+**📜 Licensed under PolyForm Noncommercial 1.0.0 + [Commercial Exceptions](COMMERCIAL.md)** — Free for solo workstation use & public open-source repos. • [Private CI / Devtool OEM / Enterprise →](COMMERCIAL.md)
 
 [What is N3MO](#-what-is-n3mo) • [Capabilities](#-core-capabilities) • [Installation](#-installation) • [Usage](#-usage) • [MCP](#-model-context-protocol-mcp) • [CI/CD SaaS](#%EF%B8%8F-enterprise-cicd-automation-the-saas-pivot) • [Benchmarks](#-benchmarks) • [Tutorial](#-tutorial) • [Sponsor](#-sponsor)
 
@@ -185,28 +185,32 @@ Result:    3 direct callers → 5 ripple effects
 
 ### Prerequisites
 
-![Docker](https://img.shields.io/badge/Docker-Required-2496ED?logo=docker)
+![SQLite](https://img.shields.io/badge/Storage-SQLite_(Zero_Docker)-0F766E?logo=sqlite&logoColor=white)
 ![Python](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python)
 ![Git](https://img.shields.io/badge/Git-Required-F05032?logo=git)
 
-### Quick start
+### Quick start (Zero Docker)
 
-Install N3MO directly from PyPI:
+Install N3MO directly from PyPI and run immediately on any repository (stores index locally in `.n3mo/n3mo.db`):
 
 ```bash
-# Install the package
 pip install n3mo
 
-# Start Docker containers & initialize the database
-n3mo setup
+# Index your repo and query blast radius immediately
+cd /path/to/your/project
+n3mo index
+n3mo diff main
+n3mo impact my_function
 ```
+
+Pass `--format json` on `n3mo diff` or `n3mo impact` for machine-readable output. For container PostgreSQL instead of local SQLite, pass `--postgres` or run `n3mo setup --postgres`.
 
 Alternatively, for contributors running in editable mode:
 ```bash
 git clone https://github.com/RajX-dev/N3MO.git
 cd N3MO
 pip install -e .
-n3mo setup
+n3mo index
 ```
 
 
@@ -349,10 +353,10 @@ To configure Claude to run N3MO impact queries proactively before changing code 
    * **Environment Variables**: `TARGET_CODE_DIR=/absolute/path/to/your/active/workspace`
 4. Click Save, and Cursor will instantly be able to index and query your workspace blast radius.
 
-### 🏢 Scale to Team Callout
-*Bringing AI agents to your team workspace?* Stop forcing every developer to run heavy indexing pipelines and PostgreSQL instances on their local laptops. 
+### 🏢 Team CI & Commercial Automation
+*Using N3MO across private team repositories or commercial developer tools?* Individual engineers can run local zero-Docker SQLite indexing and MCP with no setup overhead.
 
-Connect Cursor directly to the global cloud graph at **[n3mo.shop](https://n3mo.shop)** to bypass local machine database overhead entirely. Your agents query the cloud graph instantly.
+Teams automating private PR blast-radius checks or devtool makers embedding N3MO commercially can get a commercial license at **[n3mo.shop](https://n3mo.shop)** (see **[COMMERCIAL.md](COMMERCIAL.md)** for full PolyForm exception terms).
 
 ### 🧰 Available MCP Tools
 
@@ -537,29 +541,16 @@ pytest tests/
 ---
 
 
-## 📜 License & Pricing
+## 📜 License & Commercial Exceptions
 
-### Pricing & Licensing
+N3MO uses **PolyForm Noncommercial 1.0.0** with explicit **written commercial exceptions** documented in **[COMMERCIAL.md](COMMERCIAL.md)**:
 
-N3MO is free under the **PolyForm Noncommercial 1.0.0 License** for local usage and single-developer MCP integrations.
+* ✅ **Free for individual local evaluation & solo workstation use** — run CLI queries, `n3mo diff`, local SQLite indexing, and local MCP on your workstation (including commercial codebases).
+* ✅ **Free forever for public open-source repositories** — run PR blast-radius analysis in public repos with zero limits.
+* ✅ **Free for personal projects & academic research** (including DTU IIF pilots).
+* 💳 **Paid License Required ([n3mo.shop](https://n3mo.shop))** — private commercial CI/CD gates, shared team infrastructure, commercial OEM / devtool embedding, and air-gapped enterprise/bank/government deployments.
 
-* **100% Free & Local** — CLI queries, local MCP integrations, and the visualizer with zero limits.
-* **Commercial SaaS & Webhooks** — To use N3MO in team environments, CI/CD pipelines, and private GitHub webhooks, purchase a commercial license at [n3mo.shop](https://n3mo.shop).
-* **Enterprise Licensing** — for large-scale organization deployments, custom SLAs, or zero-trust air-gapped environments, reach out for Enterprise options.
-
-
----
-
-Licensed under the **PolyForm Noncommercial 1.0.0** License.
-
-* ✅ Free for personal projects, academic research, and hobby tools
-* ✅ Source available — view, modify, and distribute for noncommercial purposes
-* ⚠️ Noncommercial — you may not use it for commercial purposes
-* ⚠️ Restrictions apply on offering it as a service
-
-For commercial deployments or proprietary modifications, contact for licensing options.
-
-See [LICENSE](LICENSE) for full legal details.
+See [LICENSE](LICENSE) and [COMMERCIAL.md](COMMERCIAL.md) for full details.
 
 
 ---

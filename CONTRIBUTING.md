@@ -30,8 +30,8 @@ To contribute code changes, you will need to set up N3MO locally on your machine
 
 ### Prerequisites
 * **Python 3.10+**
-* **Docker & Docker Compose** (required to run the PostgreSQL database locally)
 * **Git**
+* **Docker & Docker Compose** *(optional — only required for PostgreSQL mode; local development defaults to zero-Docker SQLite)*
 
 ### Installation Steps
 1. **Fork** the repository on GitHub.
@@ -46,10 +46,11 @@ To contribute code changes, you will need to set up N3MO locally on your machine
    source .venv/bin/activate  # On Windows, use `.venv\Scripts\activate`
    pip install -e ".[dev]"
    ```
-4. Start the local database services and verify the schema setup:
+4. Index and verify locally (zero Docker required):
    ```bash
-   n3mo setup
+   n3mo index
    ```
+   *(If you specifically want to run the optional PostgreSQL container, run `n3mo setup --postgres`.)*
 
 ---
 
@@ -75,7 +76,7 @@ We use **pytest** for testing. Run the test suite:
 ```bash
 pytest tests/
 ```
-*Note: Make sure your local PostgreSQL container is running, as integration tests rely on actual database queries and CTE evaluation.*
+*Note: Zero-Docker SQLite tests (`tests/test_sqlite_backend.py`) run out of the box. PostgreSQL-only tests in `tests/test_indexer.py` activate automatically when `POSTGRES_HOST` or `DATABASE_URL` is configured.*
 
 ---
 
@@ -92,6 +93,12 @@ pytest tests/
    git push origin feature/your-feature-name
    ```
 5. **Open a Pull Request** against the `main` branch of the original N3MO repository. Fill out the PR template completely and link the issue you are fixing.
+
+---
+
+## 📜 Contributor License Agreement (Inbound = Outbound)
+
+By submitting a pull request, patch, or other contribution to this repository, you grant the project maintainer (**Raj Shekhar**) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable copyright and patent license to use, reproduce, modify, sublicense, distribute, and relicense your contribution as part of both the public **N3MO** distribution and commercial / enterprise editions (such as **N3MO SaaS** and **N3MO Enterprise**). You confirm that you have the legal right to grant this license for all code you submit.
 
 ---
 

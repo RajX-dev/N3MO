@@ -5,10 +5,23 @@
 # You may obtain a copy of the License at
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
+import json
 import sys
 import os
 import argparse
-from n3mo.core.database import get_connection, release_connection
+from n3mo.core.database import (
+    delete_project_by_url,
+    get_connection,
+    get_db_backend,
+    release_connection,
+    use_db_backend,
+    use_sqlite_target,
+)
+from n3mo.core.graph_queries import (
+    fetch_cli_blast_radius_rows,
+    fetch_project_id,
+    fetch_target_symbols,
+)
 from n3mo.cli.graph_visualizer import generate_solar_graph_html
 
 from typing import Any
@@ -99,173 +112,321 @@ def print_ascii_tree(results, target_name):
 # 🚀 COMMAND: IMPACT
 # ==========================================
 
+def _resolve_target_dir(args) -> str:
+    raw = getattr(args, "target_dir", None) or os.getenv("TARGET_CODE_DIR") or os.getcwd()
+    return os.path.abspath(raw)
+
+
+def _backend_from_args(args) -> str | None:
+    return "postgres" if getattr(args, "postgres", False) else None
+
+
 def cmd_impact(args):
     W = 64
-    print()
-    print(f"{BG_DARK}{CYAN}{BOLD}  N3MO  {R}{GRAY}  ◈  impact tracker{R}")
-    print(f"{GRAY}  {'─' * W}{R}")
-
-    conn = get_connection()
+    target_dir = _resolve_target_dir(args)
+    backend_override = _backend_from_args(args)
+    output_format = getattr(args, "format", "text")
     symbol_name = args.symbol
     file_filter = args.file if hasattr(args, 'file') else None
-    filename = None
-    try:
-        with conn.cursor() as cur:
-            target_dir = os.getenv("TARGET_CODE_DIR", os.getcwd())
-            cur.execute("SELECT id FROM projects WHERE repo_url = %s", (target_dir,))
-            proj = cur.fetchone()
-            if not proj:
-                print(f"\n  {RED}✗{R} No index found for this directory. Run `n3mo index` first.\n")
-                return
-            project_id = proj[0]
 
-            if file_filter:
-                cur.execute(
-                    """
-                    SELECT s.id, s.name, s.file_path, s.start_line 
-                    FROM symbols s 
-                    LEFT JOIN (SELECT resolved_symbol_id, COUNT(*) as call_count FROM calls GROUP BY resolved_symbol_id) c 
-                      ON s.id = c.resolved_symbol_id 
-                    WHERE s.name = %s AND s.project_id = %s AND s.file_path LIKE %s 
-                    ORDER BY COALESCE(c.call_count, 0) DESC, s.start_line ASC 
-                    LIMIT 1
-                    """,
-                    (symbol_name, project_id, f"%{file_filter}%")
+    if output_format == "text":
+        print()
+        print(f"{BG_DARK}{CYAN}{BOLD}  N3MO  {R}{GRAY}  ◈  impact tracker{R}")
+        print(f"{GRAY}  {'─' * W}{R}")
+
+    with use_db_backend(backend_override), use_sqlite_target(target_dir):
+        conn = get_connection(target_dir=target_dir)
+        project_id = None
+        try:
+            with conn.cursor() as cur:
+                project_id = fetch_project_id(
+                    cur, target_dir, fallback_name=os.path.basename(target_dir), conn=conn
                 )
-            else:
-                cur.execute(
-                    """
-                    SELECT s.id, s.name, s.file_path, s.start_line 
-                    FROM symbols s 
-                    LEFT JOIN (SELECT resolved_symbol_id, COUNT(*) as call_count FROM calls GROUP BY resolved_symbol_id) c 
-                      ON s.id = c.resolved_symbol_id 
-                    WHERE s.name = %s AND s.project_id = %s 
-                    ORDER BY COALESCE(c.call_count, 0) DESC, s.start_line ASC 
-                    LIMIT 1
-                    """,
-                    (symbol_name, project_id)
-                )
-            target = cur.fetchone()
-            if not target:
-                print(f"\n  {RED}✗{R} Symbol {WHITE}'{symbol_name}'{R} not found in index.\n")
-                return
-            target_id, real_name, target_file, target_start_line = target
-            print(f"\n  {DIM}Analyzing{R}  {AMBER}{BOLD}{real_name}{R}")
-            print(f"  {GRAY}Location: {DIM}{target_file}{R}\n")
-
-            query = """
-            WITH RECURSIVE impact_chain AS (
-                SELECT s.name AS source, s.file_path, c.line_number, 1 AS depth, target_sym.name AS target, c.source_symbol_id AS source_id,
-                       ARRAY[c.source_symbol_id] AS path,
-                       FALSE AS cycle
-                FROM calls c
-                JOIN symbols s ON c.source_symbol_id = s.id
-                JOIN symbols target_sym ON c.resolved_symbol_id = target_sym.id
-                WHERE c.resolved_symbol_id = %s
-                UNION ALL
-                SELECT s.name, s.file_path, c.line_number, ic.depth + 1, ic.source, c.source_symbol_id,
-                       ic.path || c.source_symbol_id,
-                       c.source_symbol_id = ANY(ic.path)
-                FROM impact_chain ic
-                JOIN calls c ON c.resolved_symbol_id = ic.source_id
-                JOIN symbols s ON c.source_symbol_id = s.id
-                WHERE ic.depth < %s + 1 AND NOT ic.cycle
-            )
-            SELECT DISTINCT source, file_path, line_number, depth, target
-            FROM impact_chain WHERE NOT cycle ORDER BY depth ASC, file_path;
-            """
-            cur.execute(query, (target_id, args.depth))
-            results = cur.fetchall()
-            if not results:
-                print(f"  {CYAN}✓{R}  Safe to change — no dependencies found.\n")
-                return
-            print_ascii_tree(results, real_name)
-
-            if args.graph:
-                # Auto-detect terminal directory so VS Code links work perfectly
-                base_dir = args.root or os.getcwd()
-
-                target_full_path = f"{base_dir}/{target_file}".replace("\\", "/") if target_file else ""
-                target_start_line = target_start_line or 1
-                target_code_ctx = get_code_context(target_full_path, target_start_line)
-
-                nodes_map = {real_name: {"group": 0, "path": target_full_path, "line": target_start_line, "code_context": target_code_ctx}}
-                edges = set()
-
-                for source, path, line, depth, target_node in results:
-                    s_group = depth
-                    t_group = max(depth - 1, 0)
-                    if target_node == real_name:
-                        t_group = 0
-
-                    full_path = ""
-                    if path:
-                        full_path = f"{base_dir}/{path}".replace("\\", "/")
-
-                    code_ctx = get_code_context(full_path, line)
-
-                    if source not in nodes_map or s_group < nodes_map[source]["group"]:
-                        nodes_map[source] = {"group": s_group, "path": full_path, "line": line, "code_context": code_ctx}
-                    if target_node not in nodes_map or t_group < nodes_map[target_node]["group"]:
-                        nodes_map[target_node] = {"group": t_group, "path": full_path, "line": line, "code_context": code_ctx}
-                    edges.add((source, target_node))
-
-                nodes_set = list(nodes_map.items())
-                filename = generate_solar_graph_html(nodes_set, edges, real_name, args.depth)
-                abs_filename = os.path.abspath(filename)
-                serve_dir = os.path.dirname(abs_filename)
-                serve_file = os.path.basename(abs_filename)
-                url = f"http://127.0.0.1:8080/{serve_file}"
-
-                print(f"  {CYAN}◈{R}  Graph ready")
-                print(f"  {BOLD}{WHITE}Server:{R}  {BLUE}\033[4m{url}\033[0m{R}")
-                print(f"  {CYAN}◈{R}  Opening browser automatically... Press Ctrl+C to stop server")
-
-                import subprocess
-                import threading
-                import webbrowser
-
-                # Bind to 127.0.0.1 to avoid Windows Firewall popups
-                server = subprocess.Popen(
-                    ["python", "-m", "http.server", "8080", "--bind", "127.0.0.1"],
-                    cwd=serve_dir
-                )
-
-                # Wait 1.5s for the server to boot, then pop the browser
-                threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-
-                try:
-                    server.wait()
-                except KeyboardInterrupt:
-                    server.terminate()
-                    print(f"\n  {CYAN}◈{R}  Server stopped.")
-
-    except KeyboardInterrupt:
-        print(f"\n  {GRAY}Shutting down…{R}\n")
-    except Exception as e:
-        print(f"\n  {RED}✗  Error:{R} {e}\n")
-    finally:
-        if conn:
+        finally:
             release_connection(conn)
-        # Keep the file so the server can actually serve it!
-        # if filename and os.path.exists(filename):
-        #     os.remove(filename)
+
+        if not project_id and get_db_backend(backend_override) == "sqlite":
+            from n3mo.core.run_indexer import run_indexer_for_path
+            if output_format == "text":
+                print(f"  {CYAN}▸{R} No local index found — building SQLite index for {target_dir}...")
+            run_indexer_for_path(target_dir, backend="sqlite", quiet=(output_format != "text"))
+
+        conn = get_connection(target_dir=target_dir)
+        try:
+            with conn.cursor() as cur:
+                project_id = fetch_project_id(
+                    cur, target_dir, fallback_name=os.path.basename(target_dir), conn=conn
+                )
+                if not project_id:
+                    if output_format == "json":
+                        print(json.dumps({"schema_version": "1.0", "error": "No index found", "repo": target_dir}))
+                    else:
+                        print(f"\n  {RED}✗{R} No index found for this directory. Run `n3mo index` first.\n")
+                    return
+
+                targets = fetch_target_symbols(
+                    cur,
+                    project_id,
+                    symbol_name,
+                    file_path=file_filter,
+                    order_by_call_count=True,
+                    limit=1,
+                    conn=conn,
+                )
+                if not targets:
+                    if output_format == "json":
+                        print(json.dumps({"schema_version": "1.0", "target": symbol_name, "found": False, "callers": []}))
+                    else:
+                        print(f"\n  {RED}✗{R} Symbol {WHITE}'{symbol_name}'{R} not found in index.\n")
+                    return
+
+                target_id, real_name, target_file, target_start_line = targets[0]
+                results = fetch_cli_blast_radius_rows(cur, target_id, depth=args.depth, conn=conn)
+
+                if output_format == "json":
+                    callers_json = [
+                        {
+                            "source": source,
+                            "file_path": (path or "").replace("\\", "/"),
+                            "line": line_no or 0,
+                            "depth": d,
+                            "target": target_sym,
+                        }
+                        for source, path, line_no, d, target_sym in results
+                    ]
+                    payload = {
+                        "schema_version": "1.0",
+                        "backend": get_db_backend(backend_override),
+                        "repo": target_dir,
+                        "target": {
+                            "name": real_name,
+                            "file_path": (target_file or "").replace("\\", "/"),
+                            "line": target_start_line or 1,
+                        },
+                        "depth": args.depth,
+                        "total_impacted": len(callers_json),
+                        "callers": callers_json,
+                    }
+                    print(json.dumps(payload, indent=2))
+                    return
+
+                print(f"\n  {DIM}Analyzing{R}  {AMBER}{BOLD}{real_name}{R}")
+                print(f"  {GRAY}Location: {DIM}{target_file}{R}\n")
+
+                if not results:
+                    print(f"  {CYAN}✓{R}  Safe to change — no dependencies found.\n")
+                    return
+                print_ascii_tree(results, real_name)
+
+                if args.graph:
+                    # Auto-detect terminal directory so VS Code links work perfectly
+                    base_dir = args.root or target_dir
+
+                    target_full_path = f"{base_dir}/{target_file}".replace("\\", "/") if target_file else ""
+                    target_start_line = target_start_line or 1
+                    target_code_ctx = get_code_context(target_full_path, target_start_line)
+
+                    nodes_map = {real_name: {"group": 0, "path": target_full_path, "line": target_start_line, "code_context": target_code_ctx}}
+                    edges = set()
+
+                    for source, path, line, depth, target_node in results:
+                        s_group = depth
+                        t_group = max(depth - 1, 0)
+                        if target_node == real_name:
+                            t_group = 0
+
+                        full_path = ""
+                        if path:
+                            full_path = f"{base_dir}/{path}".replace("\\", "/")
+
+                        code_ctx = get_code_context(full_path, line)
+
+                        if source not in nodes_map or s_group < nodes_map[source]["group"]:
+                            nodes_map[source] = {"group": s_group, "path": full_path, "line": line, "code_context": code_ctx}
+                        if target_node not in nodes_map or t_group < nodes_map[target_node]["group"]:
+                            nodes_map[target_node] = {"group": t_group, "path": full_path, "line": line, "code_context": code_ctx}
+                        edges.add((source, target_node))
+
+                    nodes_set = list(nodes_map.items())
+                    filename = generate_solar_graph_html(nodes_set, edges, real_name, args.depth)
+                    abs_filename = os.path.abspath(filename)
+                    serve_dir = os.path.dirname(abs_filename)
+                    serve_file = os.path.basename(abs_filename)
+                    url = f"http://127.0.0.1:8080/{serve_file}"
+
+                    print(f"  {CYAN}◈{R}  Graph ready")
+                    print(f"  {BOLD}{WHITE}Server:{R}  {BLUE}\033[4m{url}\033[0m{R}")
+                    print(f"  {CYAN}◈{R}  Opening browser automatically... Press Ctrl+C to stop server")
+
+                    import subprocess
+                    import threading
+                    import webbrowser
+
+                    # Bind to 127.0.0.1 to avoid Windows Firewall popups
+                    server = subprocess.Popen(
+                        [sys.executable, "-m", "http.server", "8080", "--bind", "127.0.0.1"],
+                        cwd=serve_dir
+                    )
+
+                    # Wait 1.5s for the server to boot, then pop the browser
+                    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+
+                    try:
+                        server.wait()
+                    except KeyboardInterrupt:
+                        server.terminate()
+                        print(f"\n  {CYAN}◈{R}  Server stopped.")
+
+        except KeyboardInterrupt:
+            print(f"\n  {GRAY}Shutting down…{R}\n")
+        except Exception as e:
+            if output_format == "json":
+                print(json.dumps({"schema_version": "1.0", "error": str(e)}))
+            else:
+                print(f"\n  {RED}✗  Error:{R} {e}\n")
+        finally:
+            if conn:
+                release_connection(conn)
+
+
+def cmd_diff(args):
+    W = 64
+    from n3mo.core.core_engine import (
+        build_diff_impact_report,
+        format_impact_markdown,
+        get_impact_for_changed_files,
+        merge_impacts,
+        parse_diff_hunks,
+    )
+    from n3mo.core.run_indexer import run_indexer_for_path
+
+    target_dir = _resolve_target_dir(args)
+    backend_override = _backend_from_args(args)
+    active_backend = get_db_backend(backend_override)
+    output_format = getattr(args, "format", "text")
+    base_ref = getattr(args, "base_ref", "main")
+    head_ref = getattr(args, "head", "HEAD")
+    depth = getattr(args, "depth", 3)
+
+    with use_db_backend(backend_override), use_sqlite_target(target_dir):
+        conn = get_connection(target_dir=target_dir)
+        project_id = None
+        try:
+            with conn.cursor() as cur:
+                project_id = fetch_project_id(
+                    cur, target_dir, fallback_name=os.path.basename(target_dir), conn=conn
+                )
+        finally:
+            release_connection(conn)
+
+        if not project_id and active_backend == "sqlite":
+            if output_format == "text":
+                print(f"  {CYAN}▸{R} Indexing {target_dir} into zero-Docker SQLite...")
+            run_indexer_for_path(target_dir, backend="sqlite", quiet=(output_format != "text"))
+            conn = get_connection(target_dir=target_dir)
+            try:
+                with conn.cursor() as cur:
+                    project_id = fetch_project_id(
+                        cur, target_dir, fallback_name=os.path.basename(target_dir), conn=conn
+                    )
+            finally:
+                release_connection(conn)
+
+        if not project_id:
+            msg = f"No index found for '{target_dir}'. Run `n3mo index` first."
+            if output_format == "json":
+                print(json.dumps({"schema_version": "1.0", "error": msg}))
+            else:
+                print(f"\n  {RED}✗{R} {msg}\n")
+            return
+
+        diff_info = parse_diff_hunks(target_dir, base_ref, head_ref)
+        changed_files = diff_info.get("changed_files", [])
+        if not changed_files:
+            empty_report = build_diff_impact_report(
+                {},
+                os.path.basename(target_dir),
+                base_ref=base_ref,
+                head_ref=head_ref,
+                changed_files=[],
+                backend=active_backend,
+            )
+            if output_format == "json":
+                print(json.dumps(empty_report, indent=2))
+            elif output_format == "markdown":
+                print(empty_report["markdown"])
+            else:
+                print(f"\n  {CYAN}✓{R}  No code changes detected between '{base_ref}' and '{head_ref}'.\n")
+            return
+
+        base_impacts = get_impact_for_changed_files(
+            project_id,
+            changed_files,
+            file_line_ranges=diff_info.get("base_ranges", {}),
+            added_files=diff_info.get("added_files", set()),
+            deleted_files=diff_info.get("deleted_files", set()),
+            is_head=False,
+            max_depth=depth,
+        )
+        head_impacts = get_impact_for_changed_files(
+            project_id,
+            changed_files,
+            file_line_ranges=diff_info.get("head_ranges", {}),
+            added_files=diff_info.get("added_files", set()),
+            deleted_files=diff_info.get("deleted_files", set()),
+            is_head=True,
+            max_depth=depth,
+        )
+        merged = merge_impacts(base_impacts, head_impacts)
+        report = build_diff_impact_report(
+            merged,
+            os.path.basename(target_dir),
+            base_ref=base_ref,
+            head_ref=head_ref,
+            changed_files=changed_files,
+            backend=active_backend,
+        )
+
+        if output_format == "json":
+            print(json.dumps(report, indent=2))
+        elif output_format == "markdown":
+            print(format_impact_markdown(merged, os.path.basename(target_dir), 0, 0))
+        else:
+            W = 64
+            print()
+            print(f"{BG_DARK}{CYAN}{BOLD}  N3MO  {R}{GRAY}  ◈  diff impact ({base_ref}..{head_ref}){R}")
+            print(f"{GRAY}  {'─' * W}{R}")
+            print(f"  Changed symbols: {WHITE}{report['summary']['changed_symbols']}{R}  "
+                  f"Direct callers: {AMBER}{report['summary']['direct_callers']}{R}  "
+                  f"Total impacted: {RED}{report['summary']['total_impacted_callers']}{R}")
+            for sym in report["symbols"]:
+                print(f"\n  {AMBER}◉{R} {BOLD}{sym['name']}{R} ({sym['status']})  {GRAY}{sym['file_path']}:{sym['line']}{R}")
+                if not sym["callers"]:
+                    print(f"    {CYAN}✓{R} 0 callers found")
+                for c in sym["callers"]:
+                    marker = f"{RED}▸{R}" if c["depth"] == 1 else f"{BLUE}╰─▸{R}"
+                    print(f"    {marker} {c['source']} {GRAY}{c['file_path']}:{c.get('line', 0)} (depth {c['depth']}){R}")
+            print()
+
+
+def cmd_index(args):
+    target_dir = _resolve_target_dir(args)
+    backend_override = _backend_from_args(args)
+    if run_indexer_logic:
+        from n3mo.core.run_indexer import run_indexer_for_path
+        with use_db_backend(backend_override):
+            run_indexer_for_path(target_dir, backend=backend_override)
 
 
 def cmd_clean(args):
-    target_dir = os.getenv("TARGET_CODE_DIR", os.getcwd())
-    conn = get_connection()
-    try:
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM projects WHERE repo_url = %s RETURNING name", (target_dir,))
-            row = cur.fetchone()
-            conn.commit()
-            if row:
-                print(f"🗑️  Index cleared for project '{row[0]}'")
-            else:
-                print(f"⚠️  No index found for {target_dir}")
-    finally:
-        release_connection(conn)
+    target_dir = _resolve_target_dir(args)
+    backend_override = _backend_from_args(args)
+    with use_db_backend(backend_override), use_sqlite_target(target_dir):
+        deleted_name = delete_project_by_url(target_dir)
+        if deleted_name:
+            print(f"🗑️  Index cleared for project '{deleted_name}'")
+        else:
+            print(f"⚠️  No index found for {target_dir}")
 
 
 def cmd_setup(args):
@@ -273,6 +434,16 @@ def cmd_setup(args):
     print()
     print(f"{BG_DARK}{CYAN}{BOLD}  N3MO  {R}{GRAY}  ◈  initial setup{R}")
     print(f"{GRAY}  {'─' * W}{R}")
+
+    if not getattr(args, "postgres", False):
+        print(f"  {CYAN}✓{R}  N3MO now runs locally with {BOLD}zero Docker{R} via embedded SQLite (.n3mo/n3mo.db).")
+        print("  Run immediately in any repository:")
+        print(f"  - {CYAN}n3mo index{R}              Index source files locally")
+        print(f"  - {CYAN}n3mo diff main{R}          Analyze PR / branch blast radius")
+        print(f"  - {CYAN}n3mo impact <symbol>{R}    Inspect downstream callers")
+        print(f"  - {CYAN}n3mo mcp install{R}        Connect Claude Desktop / Cursor\n")
+        print(f"  {GRAY}Need container PostgreSQL instead? Run: `n3mo setup --postgres`{R}\n")
+        return
     
     # 1. Check if Docker is installed
     import subprocess
@@ -512,15 +683,32 @@ def main():
     parser_impact.add_argument('--file', help="Filter by file path", default=None)
     parser_impact.add_argument('--depth', type=int, default=3, help="Blast radius depth (default: 3, max recommended: 5)")
     parser_impact.add_argument('--root', help="Absolute Windows path to project root for VS Code links", default="")
+    parser_impact.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
+    parser_impact.add_argument('--format', choices=['text', 'json'], default='text', help="Output format")
+    parser_impact.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
     parser_impact.set_defaults(func=cmd_impact)
-    
+
+    parser_diff = subparsers.add_parser('diff')
+    parser_diff.add_argument('base_ref', nargs='?', default='main', help="Base git ref (default: main)")
+    parser_diff.add_argument('--head', default='HEAD', help="Head git ref (default: HEAD)")
+    parser_diff.add_argument('--depth', type=int, default=3, help="Blast radius depth (default: 3)")
+    parser_diff.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
+    parser_diff.add_argument('--format', choices=['text', 'json', 'markdown'], default='text', help="Output format")
+    parser_diff.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
+    parser_diff.set_defaults(func=cmd_diff)
+
     parser_index = subparsers.add_parser('index')
-    parser_index.set_defaults(func=lambda args: run_indexer_logic())
-    
+    parser_index.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
+    parser_index.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
+    parser_index.set_defaults(func=cmd_index)
+
     parser_clean = subparsers.add_parser('clean')
+    parser_clean.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
+    parser_clean.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
     parser_clean.set_defaults(func=cmd_clean)
-    
+
     parser_setup = subparsers.add_parser('setup')
+    parser_setup.add_argument('--postgres', action='store_true', help="Start optional Docker PostgreSQL container")
     parser_setup.set_defaults(func=cmd_setup)
     
     parser_mcp = subparsers.add_parser('mcp')

@@ -7,8 +7,12 @@
 
 import os
 import logging
-from psycopg2.extras import execute_values
-from n3mo.core.database import get_connection, release_connection
+from n3mo.core.database import (
+    bulk_update_import_resolutions,
+    get_connection,
+    release_connection,
+)
+from n3mo.core.graph_queries import cursor_is_sqlite, placeholder
 
 logger = logging.getLogger("n3mo")
 
@@ -66,9 +70,11 @@ def resolve_import_links(project_id):
     conn = get_connection()
     try:
         with conn.cursor() as cur:
+            is_sqlite = cursor_is_sqlite(cur, conn)
+            ph = placeholder(cur, conn)
             # 1. Fetch all symbols in the project
             cur.execute(
-                "SELECT id, name, file_path, parent_id FROM symbols WHERE project_id = %s",
+                f"SELECT id, name, file_path, parent_id FROM symbols WHERE project_id = {ph}",
                 (project_id,)
             )
             symbols_rows = cur.fetchall()
@@ -81,7 +87,7 @@ def resolve_import_links(project_id):
                 
             # 2. Fetch all imports in the project
             cur.execute(
-                "SELECT id, file_path, module, name, alias FROM imports WHERE project_id = %s",
+                f"SELECT id, file_path, module, name, alias FROM imports WHERE project_id = {ph}",
                 (project_id,)
             )
             imports_rows = cur.fetchall()
@@ -106,13 +112,7 @@ def resolve_import_links(project_id):
             
             # 3. Update database in bulk
             if resolved_imports:
-                update_query = """
-                UPDATE imports AS i 
-                SET resolved_symbol_id = v.resolved_id::uuid 
-                FROM (VALUES %s) AS v(resolved_id, import_id)
-                WHERE i.id = v.import_id::uuid;
-                """
-                execute_values(cur, update_query, resolved_imports)
+                bulk_update_import_resolutions(cur, resolved_imports, is_sqlite)
                 conn.commit()
                 logger.info(f"🔗 Resolved {len(resolved_imports)} imports using scope-aware file paths.")
             else:

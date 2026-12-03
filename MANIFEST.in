@@ -1,5 +1,6 @@
 include requirements.txt
 include LICENSE
+include COMMERCIAL.md
 include README.md
 recursive-include n3mo/db *
 include n3mo/docker-compose.yml

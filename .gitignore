@@ -52,5 +52,12 @@ impact_graph.html
 # Secrets and RSA keys
 secrets/
 
+# Local SQLite database index
+.n3mo/
+
+# Stray local scratch / debug artifacts
+query
+scratch/
+
 # Local scripts
 scripts/demo_enterprise.py

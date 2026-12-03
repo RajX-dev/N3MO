@@ -9,7 +9,7 @@ import os
 
 # Folders we never want to scan (case-insensitive)
 IGNORED_DIRS = {
-    "node_modules", ".git", "dist", "build", "__pycache__", 
+    "node_modules", ".git", ".n3mo", "dist", "build", "__pycache__",
     ".venv", "venv", "env", ".idea", ".vscode",
     "tests", "test", "__tests__", "spec", "specs", "mock", "mocks",
     "benchmark", "benchmarks", "example", "examples", "sample", "samples",
