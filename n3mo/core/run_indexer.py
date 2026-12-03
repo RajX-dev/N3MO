@@ -362,11 +362,13 @@ def run_indexer_for_path(
     if os.name == 'nt':
         try:
             import ctypes
-            kernel32 = ctypes.windll.kernel32
-            hStdOut = kernel32.GetStdHandle(-11) # STD_OUTPUT_HANDLE
-            mode = ctypes.c_ulong()
-            if kernel32.GetConsoleMode(hStdOut, ctypes.byref(mode)):
-                kernel32.SetConsoleMode(hStdOut, mode.value | 0x0004)
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None:
+                kernel32 = windll.kernel32
+                hStdOut = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+                mode = ctypes.c_ulong()
+                if kernel32.GetConsoleMode(hStdOut, ctypes.byref(mode)):
+                    kernel32.SetConsoleMode(hStdOut, mode.value | 0x0004)
         except Exception:
             pass
 
