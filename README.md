@@ -359,9 +359,10 @@ Connect Cursor directly to the global cloud graph at **[n3mo.shop](https://n3mo.
 |:---|:---|
 | `n3mo_index` | Ingests and indexes the codebase |
 | `n3mo_search_symbol` | Locates the definition of a symbol across the workspace (file path, line number) |
-| `n3mo_get_dependencies` | Finds all external symbols that a given symbol calls (forward-dependency graph) |
+| `n3mo_get_dependencies` | Finds all external symbols that a given symbol calls (supports optional `file_path` disambiguation) |
 | `n3mo_get_file_symbols` | Lists all classes and functions defined inside a specific file |
-| `n3mo_get_blast_radius` | Traces the transitive impact/call graph of a code symbol |
+| `n3mo_get_blast_radius` | Traces the transitive impact/call graph of a symbol with call-site lines and Mermaid diagram (supports `file_path` disambiguation) |
+| `n3mo_diff_impact` | Analyzes git diff hunks against a base branch/commit (`main`, `HEAD~1`) to compute exact blast radius |
 
 
 ---

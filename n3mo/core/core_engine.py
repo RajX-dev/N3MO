@@ -94,8 +94,8 @@ def parse_diff_hunks(repo_dir: str, base_sha: str, head_sha: str) -> dict:
             "deleted_files": set()
         }
 
-    head_ranges = {}
-    base_ranges = {}
+    head_ranges: dict[str, list[tuple[int, int]]] = {}
+    base_ranges: dict[str, list[tuple[int, int]]] = {}
     added_files = set()
     deleted_files = set()
     changed_files_set = set()
@@ -179,9 +179,9 @@ def get_project_id(repo_dir: str):
 def get_impact_for_changed_files(
     project_id,
     changed_files: list,
-    file_line_ranges: dict = None,
-    added_files: set = None,
-    deleted_files: set = None,
+    file_line_ranges: dict | None = None,
+    added_files: set | None = None,
+    deleted_files: set | None = None,
     is_head: bool = True
 ) -> dict:
     if not project_id or not changed_files:
@@ -196,7 +196,7 @@ def get_impact_for_changed_files(
                 SELECT id, name, file_path, start_line, end_line
                 FROM symbols
                 WHERE project_id = %s
-                  AND (file_path = ANY(%s) vR replace(file_path, '\\', '/') = ANY(%s))
+                  AND (file_path = ANY(%s) OR replace(file_path, '\\', '/') = ANY(%s))
                 """,
                 (project_id, changed_files, norm_changed)
             )
@@ -286,7 +286,7 @@ def get_impact_for_changed_files(
                 chain_rows = cur.fetchall()
 
                 # Deduplicate callers by (source_file, source_name)
-                caller_map = {}
+                caller_map: dict[tuple[str, str], dict] = {}
                 for (src_id, src_name, src_file, tgt_id, tgt_name, depth) in chain_rows:
                     src_key = (src_file, src_name)
                     if src_key not in caller_map or depth < caller_map[src_key]["depth"]:
@@ -517,7 +517,7 @@ def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int,
                 for c in direct_callers:
                     lines_list = c.get('lines', [])
                     if lines_list:
-                        lines_preview = ', '.join(str(l) for l in lines_list[:5])
+                        lines_preview = ', '.join(str(line_no) for line_no in lines_list[:5])
                         if len(lines_list) > 5:
                             lines_preview += '...'
                         call_site_label = f" — {len(lines_list)} call site{'s' if len(lines_list) != 1 else ''} (lines: {lines_preview})"
@@ -531,7 +531,7 @@ def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int,
                     indent = '  ' * (c['depth'] - 1)
                     lines_list = c.get('lines', [])
                     if lines_list:
-                        lines_preview = ', '.join(str(l) for l in lines_list[:5])
+                        lines_preview = ', '.join(str(line_no) for line_no in lines_list[:5])
                         if len(lines_list) > 5:
                             lines_preview += '...'
                         call_site_label = f" — {len(lines_list)} call site{'s' if len(lines_list) != 1 else ''} (lines: {lines_preview})"

@@ -1,13 +1,10 @@
 import sys
-import pytest
 from types import SimpleNamespace
-from unittest.mock import patch
 from unittest.mock import patch, MagicMock
 
 import pytest
 from psycopg2 import OperationalError
 
-from n3mo.mcp.mcp_server import DATABASE_UNREACHABLE_MESSAGE, _get_db_connection
 from n3mo.mcp.mcp_server import (
     DATABASE_UNREACHABLE_MESSAGE,
     _get_db_connection,

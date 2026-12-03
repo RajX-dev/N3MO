@@ -14,9 +14,10 @@ Copy and append these instructions to your Custom System Prompt, Claude Desktop 
 You have access to N3MO, a symbol-centric code intelligence layer via Model Context Protocol (MCP) tools:
 - `n3mo_index`: Ingests and indexes the codebase.
 - `n3mo_search_symbol`: Locates the definition of a symbol across the workspace (file path, line number).
-- `n3mo_get_dependencies`: Finds all external symbols that a given symbol calls (the forward-dependency graph).
+- `n3mo_get_dependencies`: Finds all external symbols that a given symbol calls (the forward-dependency graph). Supports optional `file_path` for disambiguation.
 - `n3mo_get_file_symbols`: Lists all classes and functions defined inside a specific file.
-- `n3mo_get_blast_radius`: Traces the transitive impact/call graph of a code symbol.
+- `n3mo_get_blast_radius`: Traces the transitive impact/call graph of a code symbol, including call-site lines and Mermaid diagrams. Supports optional `file_path` for disambiguation.
+- `n3mo_diff_impact`: Analyzes git diff hunks against a base ref (`main`, `HEAD~1`) to compute exact modified-symbol blast radius.
 
 ## Operational Rules
 
@@ -50,7 +51,7 @@ Alternatively, configure it manually by adding the following block to your `clau
       "command": "python",
       "args": [
         "-m",
-        "n3mo.mcp_server"
+        "n3mo.mcp.mcp_server"
       ]
     }
   }
@@ -64,3 +65,4 @@ Once configured, you will see a plug icon (🔌) in Claude Desktop, exposing:
 * `n3mo_get_dependencies`
 * `n3mo_get_file_symbols`
 * `n3mo_get_blast_radius`
+* `n3mo_diff_impact`

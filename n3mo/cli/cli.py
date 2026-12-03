@@ -381,8 +381,8 @@ def cmd_mcp(args):
             # Configure n3mo server entry
             config["mcpServers"]["n3mo"] = {
                 "command": sys.executable,
-                "args": ["-m", "n3mo.mcp_server"],
-                "cwd": os.path.dirname(package_dir),
+                "args": ["-m", "n3mo.mcp.mcp_server"],
+                "cwd": os.path.dirname(os.path.dirname(package_dir)),
                 "env": {
                     "TARGET_CODE_DIR": target_dir
                 }
@@ -429,7 +429,7 @@ def cmd_mcp(args):
         # Configure n3mo server entry for Cursor
         cursor_config["mcpServers"]["n3mo"] = {
             "command": sys.executable,
-            "args": ["-m", "n3mo.mcp_server"],
+            "args": ["-m", "n3mo.mcp.mcp_server"],
             "env": {
                 "TARGET_CODE_DIR": target_dir
             }
@@ -469,7 +469,11 @@ def cmd_mcp(args):
 
 
 def cmd_api(args):
-    from n3mo.api_server import start_server
+    try:
+        from n3mo.api_server import start_server
+    except ImportError:
+        print(f"\n  {AMBER}⚠️{R}  The REST API server (`n3mo.api_server`) is part of the N3MO SaaS/Commercial distribution (n3mo.shop) and is not included in the open-core package.\n")
+        return
     print(f"🚀 Starting N3MO API Server on http://{args.host}:{args.port}...")
     start_server(host=args.host, port=args.port)
 

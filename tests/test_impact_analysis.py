@@ -1,10 +1,7 @@
-import os
-import pytest
 from unittest.mock import patch, MagicMock
 
 from n3mo.core.core_engine import (
     parse_diff_hunks,
-    get_changed_files_with_hunks,
     get_impact_for_changed_files,
     merge_impacts,
     generate_mermaid_graph,

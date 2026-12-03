@@ -9,7 +9,6 @@ import sys
 import logging
 import os
 from typing import List, Any
-from typing import List, Any, Optional
 
 from psycopg2 import OperationalError
 
@@ -162,7 +161,6 @@ if Server is not None:
             ),
             types.Tool(
                 name="n3mo_get_blast_radius",
-                description="Query the impact analysis / blast radius of a code symbol (class or function).",
                 description="Query the impact analysis / blast radius of a code symbol (class or function), returning callers and a visual dependency diagram.",
                 inputSchema={
                     "type": "object",
@@ -320,12 +318,6 @@ if Server is not None:
                     if not project_id:
                         return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
 
-                    cur.execute(
-                        "SELECT id, name, file_path, start_line FROM symbols WHERE name = %s AND project_id = %s LIMIT 1",
-                        (symbol_name, project_id)
-                    )
-                    target = cur.fetchone()
-                    if not target:
                     if file_path:
                         norm_fpath = file_path.replace('\\', '/')
                         cur.execute(
@@ -352,7 +344,6 @@ if Server is not None:
                                 text=f"Symbol '{symbol_name}' not found in the index for this workspace."
                             )
                         ]
-                    target_id, real_name, target_file, target_start_line = target
 
                     if len(targets) > 1 and not file_path:
                         candidates = "\n".join(f"- `{name}` at `{fpath}:{sline}`" for _, name, fpath, sline in targets)
@@ -367,9 +358,6 @@ if Server is not None:
 
                     query = """
                     WITH RECURSIVE impact_chain AS (
-                        SELECT s.name AS source, s.file_path, c.line_number, 1 AS depth, target_sym.name AS target, c.source_symbol_id AS source_id,
-                               ARRAY[c.source_symbol_id] AS path,
-                               FALSE AS cycle
                         -- Direct callers (depth 1)
                         SELECT 
                             c.source_symbol_id AS source_id,
@@ -388,9 +376,6 @@ if Server is not None:
                         GROUP BY c.source_symbol_id, s.name, s.file_path, c.resolved_symbol_id, target_sym.name
 
                         UNION ALL
-                        SELECT s.name, s.file_path, c.line_number, ic.depth + 1, ic.source, c.source_symbol_id,
-                               ic.path || c.source_symbol_id,
-                               c.source_symbol_id = ANY(ic.path)
 
                         -- Downstream callers
                         SELECT 
@@ -405,15 +390,12 @@ if Server is not None:
                         FROM impact_chain ic
                         JOIN calls c ON c.resolved_symbol_id = ic.source_id
                         JOIN symbols s ON c.source_symbol_id = s.id
-                        WHERE ic.depth < %s + 1 AND NOT ic.cycle
                         WHERE ic.depth < %s
                           AND NOT ic.cycle
                           AND c.source_symbol_id != ic.source_id
                           AND NOT (c.source_symbol_id = ANY(ic.path))
                         GROUP BY c.source_symbol_id, s.name, s.file_path, ic.source_id, ic.source_name, ic.depth, ic.path
                     )
-                    SELECT DISTINCT source, file_path, line_number, depth, target
-                    FROM impact_chain WHERE NOT cycle ORDER BY depth ASC, file_path;
                     SELECT 
                         source_id,
                         source_name,
@@ -425,17 +407,13 @@ if Server is not None:
                     WHERE NOT cycle
                     ORDER BY depth ASC, source_file, source_name;
                     """
-                    cur.execute(query, (target_id, depth))
-                    results = cur.fetchall()
                     cur.execute(query, (target_id, target_id, depth))
                     chain_rows = cur.fetchall()
 
-                    if not results:
                     if not chain_rows:
                         return [
                             types.TextContent(
                                 type="text",
-                                text=f"Impact Analysis for '{real_name}' (located in {target_file}:{target_start_line}):\n"
                                 text=f"◈ IMPACT ANALYSIS FOR: {real_name}\n"
                                      f"  Location: {target_file}:{target_start_line}\n"
                                      f"  Depth: <= {depth}\n"
@@ -445,10 +423,7 @@ if Server is not None:
                         ]
 
                     # Format the results
-                    sorted_results = sorted(results, key=lambda x: (x[3], x[1]))
-                    direct = [r for r in sorted_results if r[3] == 1]
-                    ripple = [r for r in sorted_results if r[3] > 1]
-                    caller_map = {}
+                    caller_map: dict[tuple[str, str], dict] = {}
                     for (src_id, src_name, src_file, tgt_id, tgt_name, d) in chain_rows:
                         src_key = (src_file, src_name)
                         if src_key not in caller_map or d < caller_map[src_key]["depth"]:
@@ -490,43 +465,25 @@ if Server is not None:
                     output_lines.append("=" * 60)
 
                     if direct:
-                        output_lines.append(f"\n◉ Direct Callers ({len(set(r[0] for r in direct))} symbols):")
-                        seen_direct = set()
-                        for source, path, line, d, t in direct:
-                            if source in seen_direct:
-                                continue
-                            seen_direct.add(source)
-                            output_lines.append(f"  ▸ {source:<28} {path}:{line}")
                         output_lines.append(f"\n◉ Direct Callers ({len(direct)} unique symbols):")
                         for c in direct:
-                            lines_preview = ', '.join(str(l) for l in c['lines'][:5])
+                            lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
                             if len(c['lines']) > 5:
                                 lines_preview += '...'
                             line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
                             output_lines.append(f"  ▸ {c['source']:<28} {c['file_path']}{line_label}")
 
                     if ripple:
-                        output_lines.append(f"\n◎ Ripple Effects ({len(set(r[0] for r in ripple))} symbols):")
-                        seen_ripple = set()
-                        for source, path, line, d, t in ripple:
-                            key = (source, path, line)
-                            if key in seen_ripple:
-                                continue
-                            seen_ripple.add(key)
-                            indent = "    " * (d - 1)
-                            output_lines.append(f"  {indent}╰─▸ {source:<26} {path}:{line}")
                         output_lines.append(f"\n◎ Downstream Ripple Effects ({len(ripple)} unique symbols):")
                         for c in ripple:
                             indent = "    " * (c["depth"] - 1)
-                            lines_preview = ', '.join(str(l) for l in c['lines'][:5])
+                            lines_preview = ', '.join(str(line_no) for line_no in c['lines'][:5])
                             if len(c['lines']) > 5:
                                 lines_preview += '...'
                             line_label = f" — {len(c['lines'])} call site{'s' if len(c['lines']) != 1 else ''} (lines: {lines_preview})" if c['lines'] else ""
                             output_lines.append(f"  {indent}╰─▸ {c['source']:<26} {c['file_path']}{line_label}")
 
                     output_lines.append("=" * 60)
-                    total_refs = len(set((r[0], r[1], r[2]) for r in sorted_results))
-                    output_lines.append(f"Total impacted: {total_refs} references")
                     output_lines.append(f"Total impacted unique callers: {len(formatted_callers)}")
 
                     mermaid_chart = _generate_single_symbol_mermaid(real_name, target_file, formatted_callers)
@@ -662,13 +619,6 @@ if Server is not None:
                     if not project_id:
                         return [types.TextContent(type="text", text=f"Error: No index found for '{project_path}'. Run the indexer tool first.")]
                     
-                    cur.execute(
-                        "SELECT id, file_path, start_line FROM symbols WHERE name = %s AND project_id = %s LIMIT 1",
-                        (symbol_name, project_id)
-                    )
-                    target = cur.fetchone()
-                    if not target:
-
                     if file_path:
                         norm_fpath = file_path.replace('\\', '/')
                         cur.execute(
@@ -690,10 +640,9 @@ if Server is not None:
 
                     if not targets:
                         return [types.TextContent(type="text", text=f"Symbol '{symbol_name}' not found.")]
-                    target_id, target_file, target_line = target
 
                     if len(targets) > 1 and not file_path:
-                        candidates = "\n".join(f"- `{name}` at `{fpath}:{sline}`" for _, fpath, sline, name in targets)
+                        candidates = "\n".join(f"- `{sym}` at `{fpath}:{sline}`" for _, fpath, sline, sym in targets)
                         return [
                             types.TextContent(
                                 type="text",
@@ -714,9 +663,6 @@ if Server is not None:
                     results = cur.fetchall()
 
                     if not results:
-                        return [types.TextContent(type="text", text=f"'{symbol_name}' makes no external calls (or none were resolved).")]
-                    
-                    out = [f"Dependencies called by '{symbol_name}' ({target_file}:{target_line}):"]
                         return [types.TextContent(type="text", text=f"'{real_name}' ({target_file}:{target_line}) makes no external calls (or none were resolved).")]
 
                     out = [f"Dependencies called by '{real_name}' ({target_file}:{target_line}):"]
@@ -793,7 +739,7 @@ async def main():
         print("  2. Add a new MCP server:", file=sys.stderr)
         print("     - Name: n3mo", file=sys.stderr)
         print("     - Type: command", file=sys.stderr)
-        print(f"     - Command: {sys.executable} -m n3mo.mcp_server", file=sys.stderr)
+        print(f"     - Command: {sys.executable} -m n3mo.mcp.mcp_server", file=sys.stderr)
         print("\nTo automatically register with Cursor and Claude Desktop, run:", file=sys.stderr)
         print("  \033[1;36mn3mo mcp install\033[0m\n", file=sys.stderr)
         sys.exit(1)

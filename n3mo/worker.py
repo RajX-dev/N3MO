@@ -9,7 +9,6 @@ import traceback
 
 from n3mo.core.core_engine import (
     checkout_repo, 
-    get_changed_files,
     get_changed_files_with_hunks,
     calculate_repo_loc, 
     get_project_id,
