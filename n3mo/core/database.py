@@ -69,7 +69,13 @@ def _load_entrypoint_backends() -> None:
         if _entrypoints_loaded:
             return
         try:
-            eps = importlib_metadata.entry_points(group="n3mo.storage_backends")
+            raw_eps: Any = importlib_metadata.entry_points()
+            if hasattr(raw_eps, "select"):
+                eps = raw_eps.select(group="n3mo.storage_backends")
+            elif isinstance(raw_eps, dict):
+                eps = raw_eps.get("n3mo.storage_backends", ())
+            else:
+                eps = ()
             for ep in eps:
                 try:
                     loaded = ep.load()
