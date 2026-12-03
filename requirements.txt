@@ -25,7 +25,7 @@ tree-sitter-scala==0.26.0
 tree-sitter-swift==0.7.3
 fastapi
 uvicorn
-mcp
+mcp>=1.25.0,<2
 PyJWT
 cryptography
 razorpay
