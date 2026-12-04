@@ -269,3 +269,77 @@ def test_format_impact_markdown_deduplicates_call_sites():
 def test_format_impact_markdown_empty_is_safe():
     empty_report = format_impact_markdown({}, "RajX-dev/N3MO", 39, 6649)
     assert "Safe to change" in empty_report
+
+
+def test_large_pr_output_is_compact_and_caps_mermaid_nodes():
+    merged_impacts = {}
+    for i in range(40):
+        merged_impacts[f"src/mod_{i}.py::isolated_fn_{i}"] = {
+            "name": f"isolated_fn_{i}",
+            "file_path": f"src/mod_{i}.py",
+            "line": 10,
+            "status": "Modified",
+            "callers": [],
+        }
+    for i in range(10):
+        merged_impacts[f"src/core_{i}.py::hot_fn_{i}"] = {
+            "name": f"hot_fn_{i}",
+            "file_path": f"src/core_{i}.py",
+            "line": 20,
+            "status": "Modified",
+            "callers": [
+                {
+                    "source": f"caller_{i}_{j}",
+                    "file_path": f"src/app_{j}.py",
+                    "depth": 1,
+                    "target": f"hot_fn_{i}",
+                    "lines": [5],
+                }
+                for j in range(3)
+            ],
+        }
+
+    mermaid = generate_mermaid_graph(merged_impacts, max_nodes=18)
+    node_lines = [line for line in mermaid.splitlines() if '["' in line and ':::' in line]
+    assert len(node_lines) <= 18
+    assert 'subgraph Modified_Files ["Modified Files"]' in mermaid
+    assert "isolated_fn_0" not in mermaid
+
+    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 41, 8225)
+    assert "<!-- n3mo-impact-report -->" in report
+    assert "| File | Modified Symbols | Cross-File Callers | Impacted Files | Same-File | Risk |" in report
+    assert "40 isolated (0 callers)" in report
+    assert "<summary><b>File-Level Blast Radius Graph" in report
+    assert "<summary><b>Symbol Breakdown (top 10 impacted symbols)</b></summary>" in report
+    assert "<summary><b>40 modified symbols with 0 callers" in report
+    assert "<summary><b>🔍 Impact Details (10 symbols)</b></summary>" in report
+    assert len(report) < 15_000
+
+
+def test_post_github_comment_updates_existing_sticky_comment(monkeypatch):
+    import io
+    import json
+    from unittest.mock import MagicMock
+    from n3mo.core.core_engine import N3MO_COMMENT_MARKER, post_github_comment
+
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    calls = []
+
+    def fake_urlopen(req):
+        calls.append((req.get_method(), req.full_url))
+        resp = MagicMock()
+        if req.get_method() == "GET":
+            payload = [{"id": 999, "body": f"{N3MO_COMMENT_MARKER}\nold report"}]
+        else:
+            payload = {"id": 999}
+        resp.read.return_value = json.dumps(payload).encode("utf-8")
+        resp.__enter__ = lambda s: s
+        resp.__exit__ = lambda s, *args: None
+        return resp
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    res = post_github_comment("RajX-dev/N3MO", 41, f"{N3MO_COMMENT_MARKER}\nnew report")
+    assert res == {"status": "updated", "comment_id": 999}
+    assert calls[0][0] == "GET"
+    assert calls[1] == ("PATCH", "https://api.github.com/repos/RajX-dev/N3MO/issues/comments/999")
+    assert isinstance(io.BytesIO(), io.BytesIO)
