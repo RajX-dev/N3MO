@@ -32,6 +32,7 @@ def fetch_project_id(
 ) -> str | None:
     """Look up project ID by repo_url (with optional folder-name fallback)."""
     ph = placeholder(cur, conn)
+    # Test PR trigger: verify N3MO verdict report on a body-only edit
     cur.execute(f"SELECT id FROM projects WHERE repo_url = {ph}", (repo_url,))
     proj = cur.fetchone()
     if not proj and fallback_name is not None:
