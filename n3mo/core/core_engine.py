@@ -570,6 +570,14 @@ def _format_call_site_links(
     return f" — {len(nums)} call site{suffix} ({preview})"
 
 
+def _qualify_caller(file_path: str, source_name: str) -> str:
+    """Return module-qualified caller name (e.g. 'core_engine.get_project_id')."""
+    if not file_path:
+        return source_name
+    stem = file_path.replace("\\", "/").split("/")[-1].rsplit(".", 1)[0]
+    return f"{stem}.{source_name}" if stem else source_name
+
+
 def format_impact_markdown(
     merged_impacts: dict,
     repo_name: str,
@@ -661,7 +669,13 @@ def format_impact_markdown(
         verdict_detail = f"signature change in `{sig_with_callers[0]['name']}`"
     elif impacted_existing:
         verdict_badge = "🟡 Low-Medium risk"
-        verdict_detail = "body-only changes with external callers"
+        ep_note = (
+            f"reaches {len(entry_points)} entry point{'s' if len(entry_points) != 1 else ''} with no static test callers"
+            if entry_points and not tested_symbols_or_files
+            else "external callers impacted"
+        )
+        change_noun = "body-only change" if len(impacted_existing) == 1 else "body-only changes"
+        verdict_detail = f"{change_noun}; {ep_note}"
     else:
         verdict_badge = "✅ Low risk"
         verdict_detail = "no existing external callers impacted"
@@ -678,7 +692,7 @@ def format_impact_markdown(
 
     if impacted_existing:
         covered_callers = [
-            c['source']
+            _qualify_caller(c.get('file_path', ''), c['source'])
             for c in all_prod_callers.values()
             if c.get('file_path', '').replace("\\", "/") in tested_symbols_or_files
             or any(
@@ -688,16 +702,23 @@ def format_impact_markdown(
             )
         ]
         untested_callers = [
-            c['source']
+            _qualify_caller(c.get('file_path', ''), c['source'])
             for c in all_prod_callers.values()
-            if c['source'] not in covered_callers
+            if _qualify_caller(c.get('file_path', ''), c['source']) not in covered_callers
         ]
         total_prod = len(all_prod_callers)
         cov_count = len(covered_callers)
-        untested_preview = f" · **Untested callers:** `{'`, `'.join(untested_callers[:5])}`" if untested_callers else ""
-        if len(untested_callers) > 5:
-            untested_preview += f" (+{len(untested_callers) - 5} more)"
-        markdown += f"- **Tests:** {cov_count}/{total_prod} impacted callers exercised by tests{untested_preview}\n"
+        if untested_callers:
+            shown_untested = untested_callers if len(untested_callers) <= 6 else untested_callers[:4]
+            extra_untested = len(untested_callers) - len(shown_untested)
+            extra_txt = f" (+{extra_untested} more)" if extra_untested > 0 else ""
+            untested_preview = f" · **No static test caller:** `{'`, `'.join(shown_untested)}`{extra_txt}"
+        else:
+            untested_preview = ""
+        markdown += (
+            f"- **Tests (static, depth ≤ 3):** {cov_count}/{total_prod} callers linked to `tests/`"
+            f"{untested_preview}\n"
+        )
 
     summary_bits = []
     if sig_changes:
