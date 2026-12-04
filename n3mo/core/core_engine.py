@@ -203,15 +203,15 @@ def get_impact_for_changed_files(
 
                 if file_line_ranges is None:
                     # Fallback mode: analyze all symbols in changed files
-                    symbols_to_analyze.append((sym_id, name, file_path, start_line))
+                    symbols_to_analyze.append((sym_id, name, file_path, start_line, False))
                     continue
 
                 if is_head and added_files and norm_path in added_files:
-                    symbols_to_analyze.append((sym_id, name, file_path, start_line))
+                    symbols_to_analyze.append((sym_id, name, file_path, start_line, True))
                     continue
 
                 if not is_head and deleted_files and norm_path in deleted_files:
-                    symbols_to_analyze.append((sym_id, name, file_path, start_line))
+                    symbols_to_analyze.append((sym_id, name, file_path, start_line, True))
                     continue
 
                 ranges = file_line_ranges.get(norm_path, [])
@@ -223,9 +223,10 @@ def get_impact_for_changed_files(
 
                 overlaps = any(s_start <= h_end and s_end >= h_start for h_start, h_end in ranges)
                 if overlaps:
-                    symbols_to_analyze.append((sym_id, name, file_path, start_line))
+                    sig_touched = any(h_start <= s_start <= h_end for h_start, h_end in ranges)
+                    symbols_to_analyze.append((sym_id, name, file_path, start_line, sig_touched))
 
-            for (sym_id, name, file_path, start_line) in symbols_to_analyze:
+            for (sym_id, name, file_path, start_line, sig_touched) in symbols_to_analyze:
                 chain_rows = fetch_blast_radius_rows(cur, sym_id, max_depth=max_depth, conn=conn)
 
                 # Deduplicate callers by (source_file, source_name)
@@ -263,6 +264,7 @@ def get_impact_for_changed_files(
                     "name": name,
                     "file_path": file_path,
                     "line": start_line,
+                    "signature_changed": sig_touched,
                     "callers": formatted_callers
                 }
     finally:
@@ -279,18 +281,22 @@ def merge_impacts(base_impacts: dict, head_impacts: dict) -> dict:
         if in_base and in_head:
             status = 'Modified'
             data = head_impacts[key]
+            change_kind = 'signature' if data.get('signature_changed') else 'body'
         elif in_head:
             status = 'Added'
             data = head_impacts[key]
+            change_kind = 'added'
         else:
             status = 'Deleted'
             data = base_impacts[key]
+            change_kind = 'deleted'
 
         name = data.get('name') or key.split('::')[-1]
         file_path = data.get('file_path') or (key.split('::')[0] if '::' in key else '')
         merged[key] = {
             'name': name,
             'status': status,
+            'change_kind': change_kind,
             'file_path': file_path,
             'line': data.get('line', 0),
             'callers': data.get('callers', [])
@@ -298,7 +304,93 @@ def merge_impacts(base_impacts: dict, head_impacts: dict) -> dict:
     return merged
 
 
-def generate_mermaid_graph(merged_impacts: dict, max_nodes: int = 25) -> str:
+N3MO_COMMENT_MARKER = "<!-- n3mo-impact-report -->"
+
+
+def _generate_file_level_mermaid(impacted_items: list[dict], max_nodes: int = 18) -> str:
+    """Build a compact file-to-file Mermaid graph for large PRs."""
+    def sanitize(s: str) -> str:
+        return (
+            s.replace('"', "'")
+            .replace('<', '&lt;')
+            .replace('>', '&gt;')
+            .replace('[', '(')
+            .replace(']', ')')
+        )
+
+    file_edges: dict[str, set[str]] = {}
+    for data in impacted_items:
+        src_file = data['file_path']
+        ext_callers = {
+            c['file_path']
+            for c in data.get('callers', [])
+            if c.get('file_path') and c['file_path'] != src_file
+        }
+        file_edges.setdefault(src_file, set()).update(ext_callers)
+
+    # Sort modified files by cross-file impact descending, fallback to total callers
+    ranked_files = sorted(
+        file_edges.keys(),
+        key=lambda f: (-len(file_edges[f]), f),
+    )
+
+    mod_nodes: dict[str, str] = {}
+    ext_nodes: dict[str, str] = {}
+    edges: set[tuple[str, str]] = set()
+    counter = 0
+
+    for src_file in ranked_files[:max(1, max_nodes // 2)]:
+        if len(mod_nodes) + len(ext_nodes) >= max_nodes:
+            break
+        if src_file not in mod_nodes:
+            mod_nodes[src_file] = f"mf_{counter}"
+            counter += 1
+        src_id = mod_nodes[src_file]
+
+        for tgt_file in sorted(file_edges[src_file]):
+            if tgt_file in mod_nodes:
+                edges.add((src_id, mod_nodes[tgt_file]))
+                continue
+            if tgt_file not in ext_nodes:
+                if len(mod_nodes) + len(ext_nodes) >= max_nodes:
+                    continue
+                ext_nodes[tgt_file] = f"ef_{counter}"
+                counter += 1
+            edges.add((src_id, ext_nodes[tgt_file]))
+
+    if not mod_nodes:
+        return ""
+
+    lines = [
+        "```mermaid",
+        "graph LR",
+        "    classDef modified fill:#ef4444,stroke:#dc2626,color:#ffffff,stroke-width:2px,rx:6px,ry:6px;",
+        "    classDef external fill:#f59e0b,stroke:#d97706,color:#ffffff,stroke-width:2px,rx:6px,ry:6px;",
+        '    subgraph Modified_Files ["Modified Files"]',
+    ]
+    for fpath, nid in mod_nodes.items():
+        short_f = fpath.replace("\\", "/").split("/")[-1]
+        lines.append(f'        {nid}["{sanitize(short_f)}"]:::modified')
+    lines.append('    end')
+
+    if ext_nodes:
+        lines.append('    subgraph Impacted_Files ["Impacted Files"]')
+        for fpath, nid in ext_nodes.items():
+            short_f = fpath.replace("\\", "/").split("/")[-1]
+            lines.append(f'        {nid}["{sanitize(short_f)}"]:::external')
+        lines.append('    end')
+
+    valid_ids = set(mod_nodes.values()) | set(ext_nodes.values())
+    for u, v in sorted(edges):
+        if u in valid_ids and v in valid_ids:
+            lines.append(f'    {u} --> {v}')
+
+    lines.append("```")
+    lines.append("*Legend: 🔴 Modified file · 🟠 Impacted file*")
+    return "\n".join(lines)
+
+
+def generate_mermaid_graph(merged_impacts: dict, max_nodes: int = 18) -> str:
     if not merged_impacts:
         return ""
 
@@ -311,30 +403,58 @@ def generate_mermaid_graph(merged_impacts: dict, max_nodes: int = 25) -> str:
             .replace(']', ')')
         )
 
-    changed_nodes = []
-    direct_nodes = {}
-    downstream_nodes = {}
-    edges = set()
+    # Exclude Added symbols (new functions cannot break existing callers)
+    # and prioritize Modified/Deleted symbols with the highest blast radius.
+    impacted_items = [
+        item for item in merged_impacts.values()
+        if item.get('callers') and item.get('status') != 'Added'
+    ]
+    if not impacted_items:
+        return ""
+
+    impacted_items.sort(key=lambda x: (-len(x.get('callers', [])), x['file_path'], x['name']))
+
+    if len(impacted_items) > 5:
+        return _generate_file_level_mermaid(impacted_items, max_nodes=max_nodes)
+
+    changed_nodes: list[tuple[str, str, str, str]] = []
+    direct_nodes: dict[tuple[str, str], tuple[str, str, str]] = {}
+    downstream_nodes: dict[tuple[str, str], tuple[str, str, str]] = {}
+    edges: set[tuple[str, str]] = set()
 
     node_counter = 0
-    node_id_map = {}
+    node_id_map: dict[tuple[str, str], str] = {}
+    max_changed = max(1, min(len(impacted_items), max_nodes // 2))
 
-    for key, data in merged_impacts.items():
+    for data in impacted_items[:max_changed]:
+        if len(changed_nodes) + len(direct_nodes) + len(downstream_nodes) >= max_nodes:
+            break
+
         name = data['name']
         fpath = data['file_path']
+        short_f = fpath.replace("\\", "/").split("/")[-1]
         status = data['status']
-        node_id = f"m_{node_counter}"
-        node_counter += 1
-        node_id_map[(fpath, name)] = node_id
-        changed_nodes.append((node_id, sanitize(name), sanitize(fpath), status))
+        m_key = (fpath, name)
+        if m_key not in node_id_map:
+            node_id = f"m_{node_counter}"
+            node_counter += 1
+            node_id_map[m_key] = node_id
+        else:
+            node_id = node_id_map[m_key]
+        changed_nodes.append((node_id, sanitize(name), sanitize(short_f), status))
 
-        for c in data.get('callers', []):
+        # Add direct callers first, then downstream callers, respecting max_nodes
+        sorted_callers = sorted(data.get('callers', []), key=lambda c: c['depth'])
+        for c in sorted_callers:
             c_name = c['source']
             c_fpath = c['file_path']
+            c_short_f = c_fpath.replace("\\", "/").split("/")[-1]
             c_depth = c['depth']
             c_key = (c_fpath, c_name)
 
             if c_key not in node_id_map:
+                if len(changed_nodes) + len(direct_nodes) + len(downstream_nodes) >= max_nodes:
+                    continue
                 c_id = f"c_{node_counter}"
                 node_counter += 1
                 node_id_map[c_key] = c_id
@@ -342,29 +462,27 @@ def generate_mermaid_graph(merged_impacts: dict, max_nodes: int = 25) -> str:
                 c_id = node_id_map[c_key]
 
             if c_depth == 1:
-                direct_nodes[c_key] = (c_id, sanitize(c_name), sanitize(c_fpath))
+                direct_nodes[c_key] = (c_id, sanitize(c_name), sanitize(c_short_f))
                 edges.add((node_id, c_id))
             else:
-                downstream_nodes[c_key] = (c_id, sanitize(c_name), sanitize(c_fpath))
+                downstream_nodes[c_key] = (c_id, sanitize(c_name), sanitize(c_short_f))
                 tgt_name = c.get('target')
                 tgt_id = None
                 for k, nid in node_id_map.items():
                     if k[1] == tgt_name:
                         tgt_id = nid
                         break
-                if tgt_id:
-                    edges.add((tgt_id, c_id))
-                else:
-                    edges.add((node_id, c_id))
+                edges.add((tgt_id or node_id, c_id))
 
-    total_nodes = len(changed_nodes) + len(direct_nodes) + len(downstream_nodes)
-    if total_nodes > max_nodes:
-        excess = total_nodes - max_nodes
-        downstream_items = list(downstream_nodes.items())
-        retained_downstream = dict(downstream_items[:-excess] if excess < len(downstream_items) else [])
-        downstream_nodes = retained_downstream
-        valid_ids = {nid for nid, _, _, _ in changed_nodes} | {nid for nid, _, _ in direct_nodes.values()} | {nid for nid, _, _ in downstream_nodes.values()}
-        edges = {(u, v) for u, v in edges if u in valid_ids and v in valid_ids}
+    if not changed_nodes:
+        return ""
+
+    valid_ids = (
+        {nid for nid, _, _, _ in changed_nodes}
+        | {nid for nid, _, _ in direct_nodes.values()}
+        | {nid for nid, _, _ in downstream_nodes.values()}
+    )
+    filtered_edges = {(u, v) for u, v in edges if u in valid_ids and v in valid_ids}
 
     lines = [
         "```mermaid",
@@ -391,95 +509,266 @@ def generate_mermaid_graph(merged_impacts: dict, max_nodes: int = 25) -> str:
             lines.append(f'        {nid}["{name}<br/><small>{fpath}</small>"]:::downstream')
         lines.append('    end')
 
-    for u, v in sorted(edges):
+    for u, v in sorted(filtered_edges):
         lines.append(f'    {u} --> {v}')
 
     lines.append("```")
+    lines.append("*Legend: 🔴 Modified · 🟠 Direct caller · 🔵 Downstream*")
     return "\n".join(lines)
 
 
-def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int, total_lines: int) -> str:
+def _is_test_file(file_path: str) -> bool:
+    norm = file_path.replace("\\", "/").lower()
+    fname = norm.split("/")[-1]
+    return (
+        norm.startswith("tests/")
+        or norm.startswith("test/")
+        or "/tests/" in norm
+        or "/test/" in norm
+        or fname.startswith("test_")
+        or "_test." in fname
+        or ".test." in fname
+        or ".spec." in fname
+    )
+
+
+def _classify_surface(file_path: str, symbol_name: str) -> str | None:
+    norm = file_path.replace("\\", "/").lower()
+    fname = norm.split("/")[-1]
+    if "cli" in fname or "/cli/" in norm:
+        return "CLI"
+    if "mcp_server" in fname or "/mcp/" in norm:
+        return "MCP"
+    if fname == "worker.py":
+        return "worker"
+    if "api_server" in fname or "/api/" in norm or "webhook" in fname:
+        return "API"
+    return None
+
+
+def _format_call_site_links(
+    file_path: str,
+    lines_list: list[int],
+    fallback_line: int,
+    repo_name: str,
+    head_sha: str,
+) -> str:
+    norm = file_path.replace("\\", "/").lstrip("/")
+    nums = lines_list if lines_list else ([fallback_line] if fallback_line else [])
+    if not nums:
+        return ""
+
+    def fmt_line(ln: int) -> str:
+        if repo_name and head_sha:
+            return f"[L{ln}](https://github.com/{repo_name}/blob/{head_sha}/{norm}#L{ln})"
+        return f"L{ln}"
+
+    preview = ", ".join(fmt_line(ln) for ln in nums[:5])
+    if len(nums) > 5:
+        preview += f" (+{len(nums) - 5} more)"
+    suffix = "s" if len(nums) != 1 else ""
+    return f" — {len(nums)} call site{suffix} ({preview})"
+
+
+def format_impact_markdown(
+    merged_impacts: dict,
+    repo_name: str,
+    pr_number: int,
+    total_lines: int = 0,
+    head_sha: str = "",
+) -> str:
     if not merged_impacts:
-        return '### ◈ N3MO Pull Request Impact Analysis\n\n✓ **Safe to change:** No active symbols were modified/affected in this Pull Request.'
+        return (
+            f"{N3MO_COMMENT_MARKER}\n"
+            "### ◈ N3MO Verdict — ✅ Safe to change\n\n"
+            "No existing symbols with callers were modified in this PR.\n\n"
+            "> *Static AST call graph only — dynamic dispatch (`getattr`, callbacks, decorators) is not tracked.*"
+        )
 
-    sorted_symbols = sorted(merged_impacts.values(), key=lambda x: (x['status'], x['file_path'], x['name']))
+    added_symbols = sorted(
+        (d for d in merged_impacts.values() if d.get('status') == 'Added'),
+        key=lambda x: (x['file_path'], x['name']),
+    )
+    existing_symbols = [
+        d for d in merged_impacts.values() if d.get('status') != 'Added'
+    ]
 
-    markdown = '### ◈ N3MO Pull Request Impact Analysis\n\n'
-    markdown += f"Analyzed **{total_lines:,} lines of code**. Below is the blast radius report for changes in PR #{pr_number}.\n\n"
+    # Classify each modified/deleted symbol's callers into production vs test callers
+    impacted_existing: list[dict] = []
+    safe_existing: list[dict] = []
+    sig_changes: list[dict] = []
+    body_changes: list[dict] = []
+    deleted_changes: list[dict] = []
 
-    # 1. Visual Mermaid graph
-    mermaid_graph = generate_mermaid_graph(merged_impacts)
-    if mermaid_graph:
-        markdown += mermaid_graph + "\n\n"
+    all_prod_callers: dict[tuple[str, str], dict] = {}
+    tested_symbols_or_files: set[str] = set()
+    entry_points: dict[str, list[str]] = {}
 
-    # 2. Impact Summary Table
-    markdown += '| File | Symbol | Status | Direct Callers | Total Impacted | Details |\n'
-    markdown += '| :--- | :--- | :--- | :---: | :---: | :--- |\n'
-
-    details_sections = []
-    for data in sorted_symbols:
-        name = data['name']
-        status = data['status']
-        file_path = data['file_path']
-        line = data['line']
-        callers = data['callers']
-
-        direct_callers = [c for c in callers if c['depth'] == 1]
-        ripple_callers = [c for c in callers if c['depth'] > 1]
-        direct_count = len(direct_callers)
-        total_count = len(callers)
-
-        status_badge = f' `{status}`'
-        if status == 'Modified':
-            status_badge = ' 🟠 `Modified`'
-        elif status == 'Added':
-            status_badge = ' 🟢 `Added`'
-        elif status == 'Deleted':
-            status_badge = ' 🔴 `Deleted`'
-
-        anchor = f"{file_path}-{name}".lower().replace('/', '-').replace('.', '-').replace('_', '-')
-        markdown += f"| `{file_path}` | `{name}` | {status_badge} | {direct_count} | {total_count} | [View Details](#{anchor}) |\n"
-
-        details = f'<a name="{anchor}"></a>\n'
-        details += f"#### ◉ `{name}` ({status})\n"
-        details += f"*   **Location:** `{file_path}:{line}`\n"
-
-        if not callers:
-            details += "*   **Blast Radius:** 0 callers (safe to change, no dependencies found).\n"
+    for d in existing_symbols:
+        ck = d.get('change_kind') or ('deleted' if d.get('status') == 'Deleted' else 'body')
+        if d.get('status') == 'Deleted':
+            deleted_changes.append(d)
+        elif ck == 'signature':
+            sig_changes.append(d)
         else:
-            if direct_callers:
-                details += f"*   **Direct Callers ({len(direct_callers)}):**\n"
-                for c in direct_callers:
-                    lines_list = c.get('lines', [])
-                    if lines_list:
-                        lines_preview = ', '.join(str(line_no) for line_no in lines_list[:5])
-                        if len(lines_list) > 5:
-                            lines_preview += '...'
-                        call_site_label = f" — {len(lines_list)} call site{'s' if len(lines_list) != 1 else ''} (lines: {lines_preview})"
-                    else:
-                        call_site_label = f" (`line {c['line']}`)" if c.get('line') else ""
-                    details += f"    *   `{c['source']}` (`{c['file_path']}`){call_site_label}\n"
+            body_changes.append(d)
 
-            if ripple_callers:
-                details += f"\n<details>\n<summary><b>View {len(ripple_callers)} Downstream Ripple Effects</b></summary>\n\n"
-                for c in sorted(ripple_callers, key=lambda x: (x['depth'], x['file_path'])):
-                    indent = '  ' * (c['depth'] - 1)
-                    lines_list = c.get('lines', [])
-                    if lines_list:
-                        lines_preview = ', '.join(str(line_no) for line_no in lines_list[:5])
-                        if len(lines_list) > 5:
-                            lines_preview += '...'
-                        call_site_label = f" — {len(lines_list)} call site{'s' if len(lines_list) != 1 else ''} (lines: {lines_preview})"
-                    else:
-                        call_site_label = f" (`line {c['line']}`)" if c.get('line') else ""
-                    details += f"{indent}* ─▸ `{c['source']}` (`{c['file_path']}`){call_site_label}\n"
-                details += "\n</details>\n"
+        callers = d.get('callers', [])
+        prod_c = [c for c in callers if not _is_test_file(c.get('file_path', ''))]
+        test_c = [c for c in callers if _is_test_file(c.get('file_path', ''))]
 
-        details_sections.append(details)
+        if test_c:
+            tested_symbols_or_files.add(d['name'])
+            tested_symbols_or_files.add(d['file_path'].replace("\\", "/"))
 
-    markdown += '\n---\n\n'
-    markdown += '### 🔍 Impact Details\n\n'
-    markdown += '\n'.join(details_sections)
+        for c in prod_c:
+            c_key = (c.get('file_path', ''), c.get('source', ''))
+            all_prod_callers[c_key] = c
+            surface = _classify_surface(c.get('file_path', ''), c.get('source', ''))
+            if surface:
+                entry_points.setdefault(surface, [])
+                if c['source'] not in entry_points[surface]:
+                    entry_points[surface].append(c['source'])
+
+        if prod_c:
+            impacted_existing.append({**d, '_prod_callers': prod_c, '_test_callers': test_c})
+        else:
+            safe_existing.append(d)
+
+    # Sort impacted symbols: Deleted / Signature first, then by prod caller count desc
+    impacted_existing.sort(
+        key=lambda x: (
+            0 if x.get('status') == 'Deleted' else (1 if x.get('change_kind') == 'signature' else 2),
+            -len(x['_prod_callers']),
+            x['file_path'],
+            x['name'],
+        )
+    )
+
+    # Verdict calculation
+    sig_with_callers = [d for d in impacted_existing if d.get('change_kind') == 'signature']
+    del_with_callers = [d for d in impacted_existing if d.get('status') == 'Deleted']
+    if del_with_callers or (sig_with_callers and len(entry_points) >= 2):
+        verdict_badge = "⚠️ Medium-High risk" if not del_with_callers else "🚨 High risk"
+        lead = del_with_callers[0]['name'] if del_with_callers else sig_with_callers[0]['name']
+        verdict_detail = (
+            f"deleted symbol `{lead}` with callers"
+            if del_with_callers
+            else f"signature change in `{lead}`"
+        )
+    elif sig_with_callers:
+        verdict_badge = "⚠️ Medium risk"
+        verdict_detail = f"signature change in `{sig_with_callers[0]['name']}`"
+    elif impacted_existing:
+        verdict_badge = "🟡 Low-Medium risk"
+        verdict_detail = "body-only changes with external callers"
+    else:
+        verdict_badge = "✅ Low risk"
+        verdict_detail = "no existing external callers impacted"
+
+    markdown = f"{N3MO_COMMENT_MARKER}\n"
+    markdown += f"### ◈ N3MO Verdict — {verdict_badge} ({verdict_detail})\n\n"
+
+    if entry_points:
+        reaches_parts = [
+            f"{surf} (`{'`, `'.join(syms[:2])}`)"
+            for surf, syms in entry_points.items()
+        ]
+        markdown += f"- **Reaches:** {', '.join(reaches_parts)}\n"
+
+    if impacted_existing:
+        covered_callers = [
+            c['source']
+            for c in all_prod_callers.values()
+            if c.get('file_path', '').replace("\\", "/") in tested_symbols_or_files
+            or any(
+                d['name'] in tested_symbols_or_files
+                for d in impacted_existing
+                if any(pc['source'] == c['source'] and pc['file_path'] == c['file_path'] for pc in d['_prod_callers'])
+            )
+        ]
+        untested_callers = [
+            c['source']
+            for c in all_prod_callers.values()
+            if c['source'] not in covered_callers
+        ]
+        total_prod = len(all_prod_callers)
+        cov_count = len(covered_callers)
+        untested_preview = f" · **Untested callers:** `{'`, `'.join(untested_callers[:5])}`" if untested_callers else ""
+        if len(untested_callers) > 5:
+            untested_preview += f" (+{len(untested_callers) - 5} more)"
+        markdown += f"- **Tests:** {cov_count}/{total_prod} impacted callers exercised by tests{untested_preview}\n"
+
+    summary_bits = []
+    if sig_changes:
+        summary_bits.append(f"{len(sig_changes)} signature change{'s' if len(sig_changes) != 1 else ''}")
+    if body_changes:
+        summary_bits.append(f"{len(body_changes)} body-only change{'s' if len(body_changes) != 1 else ''}")
+    if deleted_changes:
+        summary_bits.append(f"{len(deleted_changes)} deleted")
+    if added_symbols:
+        summary_bits.append(f"{len(added_symbols)} new helper{'s' if len(added_symbols) != 1 else ''} (no external callers)")
+    if summary_bits:
+        markdown += f"- **Scope:** {' · '.join(summary_bits)}\n"
+
+    markdown += "\n"
+
+    # Concrete call sites for impactful modified/deleted symbols (no duplicate table!)
+    if impacted_existing:
+        shown = impacted_existing[:12]
+        for d in shown:
+            ck_label = "deleted" if d.get('status') == 'Deleted' else (
+                "signature change" if d.get('change_kind') == 'signature' else "body-only"
+            )
+            direct_c = [c for c in d['_prod_callers'] if c['depth'] == 1]
+            ripple_c = [c for c in d['_prod_callers'] if c['depth'] > 1]
+            markdown += f"**`{d['name']}`** (`{d['file_path']}:{d['line']}` · {ck_label})\n"
+            for c in direct_c[:8]:
+                links = _format_call_site_links(
+                    c.get('file_path', ''), c.get('lines', []), c.get('line', 0), repo_name, head_sha
+                )
+                markdown += f"- `{c['source']}` (`{c['file_path']}`){links}\n"
+            if len(direct_c) > 8:
+                markdown += f"- *...and {len(direct_c) - 8} more direct callers*\n"
+            if ripple_c:
+                markdown += f"<details>\n<summary>View {len(ripple_c)} downstream ripple caller{'s' if len(ripple_c) != 1 else ''}</summary>\n\n"
+                for c in sorted(ripple_c, key=lambda x: (x['depth'], x['file_path']))[:20]:
+                    links = _format_call_site_links(
+                        c.get('file_path', ''), c.get('lines', []), c.get('line', 0), repo_name, head_sha
+                    )
+                    markdown += f"{'  ' * (c['depth'] - 1)}* ─▸ `{c['source']}` (`{c['file_path']}`){links}\n"
+                markdown += "\n</details>\n"
+            markdown += "\n"
+
+        if len(impacted_existing) > 12:
+            markdown += f"*Showing top 12 of {len(impacted_existing)} impacted symbols.*\n\n"
+
+    # Optional Mermaid graph (only when > 5 impacted symbols, collapsed in <details>)
+    if len(impacted_existing) > 5:
+        mermaid_graph = generate_mermaid_graph(merged_impacts)
+        if mermaid_graph:
+            markdown += (
+                "<details>\n"
+                "<summary><b>File-Level Blast Radius Graph</b></summary>\n\n"
+                f"{mermaid_graph}\n\n"
+                "</details>\n\n"
+            )
+
+    # Collapse added + 0-caller symbols into one quiet drawer
+    quiet_count = len(added_symbols) + len(safe_existing)
+    if quiet_count > 0:
+        markdown += f"<details>\n<summary>{quiet_count} low-risk symbols ({len(added_symbols)} added, {len(safe_existing)} with 0 external callers)</summary>\n\n"
+        for d in (safe_existing + added_symbols)[:40]:
+            markdown += f"- `{d['file_path']}:{d['line']}` — `{d['name']}` ({d['status']})\n"
+        if quiet_count > 40:
+            markdown += f"- *...and {quiet_count - 40} more*\n"
+        markdown += "\n</details>\n\n"
+
+    markdown += "> *Static AST call graph only — dynamic dispatch (`getattr`, callbacks, decorators) is not tracked.*\n"
+
+    if len(markdown) > 60_000:
+        markdown = markdown[:59_500] + "\n\n*...report truncated to fit GitHub comment size limits.*\n"
+
     return markdown
 
 
@@ -560,23 +849,47 @@ def post_github_comment(repo_name: str, pr_number: int, body_markdown: str, inst
         print(body_markdown)
         print('\n----------------------\n')
         return {'status': 'printed_locally', 'reason': 'no_credentials'}
-    url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments'
+    headers = {
+        'Authorization': f'token {token}',
+        'Accept': 'application/vnd.github.v3+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'N3MO-Impact-Tracker'
+    }
+
+    # Sticky comment: update existing N3MO report comment on the PR if present
+    existing_comment_id = None
+    if N3MO_COMMENT_MARKER in body_markdown:
+        list_url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments?per_page=100'
+        list_req = urllib.request.Request(list_url, headers=headers, method='GET')
+        try:
+            with urllib.request.urlopen(list_req) as resp:
+                comments = json.loads(resp.read().decode())
+                for c in reversed(comments):
+                    if N3MO_COMMENT_MARKER in (c.get('body') or ''):
+                        existing_comment_id = c.get('id')
+                        break
+        except Exception as e:
+            logger.debug(f'Could not list existing PR comments for sticky update: {e}')
+
+    if existing_comment_id:
+        url = f'https://api.github.com/repos/{repo_name}/issues/comments/{existing_comment_id}'
+        method = 'PATCH'
+    else:
+        url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments'
+        method = 'POST'
+
     req = urllib.request.Request(
         url,
         data=json.dumps({'body': body_markdown}).encode('utf-8'),
-        headers={
-            'Authorization': f'token {token}',
-            'Accept': 'application/vnd.github.v3+json',
-            'Content-Type': 'application/json',
-            'User-Agent': 'N3MO-Impact-Tracker'
-        },
-        method='POST'
+        headers=headers,
+        method=method,
     )
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode())
-            logger.info(f'Successfully posted comment to PR #{pr_number}')
-            return {'status': 'posted', 'comment_id': data.get('id')}
+            action = 'updated' if existing_comment_id else 'posted'
+            logger.info(f'Successfully {action} comment on PR #{pr_number}')
+            return {'status': action, 'comment_id': data.get('id')}
     except urllib.error.HTTPError as e:
         err_msg = e.read().decode()
         logger.error(f'Failed to post comment: {e.code} - {err_msg}')

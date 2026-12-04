@@ -188,7 +188,7 @@ async def test_diff_impact_tool_execution():
         )
 
     text = result[0].text
-    assert "◈ N3MO Pull Request Impact Analysis" in text
+    assert "◈ N3MO Verdict" in text
     assert "my_func" in text
-    assert "Modified" in text
-    assert "```mermaid" in text
+    assert "body-only" in text
+    assert "Static AST call graph only" in text

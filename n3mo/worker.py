@@ -151,7 +151,9 @@ def main():
         merged_impacts = merge_impacts(base_impacts, head_impacts)
         
         # 5. Format and post report
-        markdown_report = format_impact_markdown(merged_impacts, target_repo, int(pr_number), total_lines)
+        markdown_report = format_impact_markdown(
+            merged_impacts, target_repo, int(pr_number), total_lines, head_sha=head_sha
+        )
         
         logger.info("Posting report to GitHub PR...")
         post_github_comment(target_repo, int(pr_number), markdown_report, os.getenv("INSTALLATION_ID"))
