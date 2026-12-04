@@ -234,6 +234,7 @@ def test_format_impact_markdown_deduplicates_call_sites():
             "file_path": "n3mo/core/symbol_extractor.py",
             "line": 237,
             "status": "Modified",
+            "change_kind": "signature",
             "callers": [
                 {
                     "source": "extract_generic",
@@ -255,15 +256,14 @@ def test_format_impact_markdown_deduplicates_call_sites():
         }
     }
 
-    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 39, 6649)
+    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 39, 6649, head_sha="abc1234")
 
-    # Direct callers count must be 1, total impacted 2
-    assert "| `n3mo/core/symbol_extractor.py` | `_visit_generic` |  🟠 `Modified` | 1 | 2 |" in report
-
-    # Check caller call sites label
+    assert "Medium risk" in report
+    assert "signature change in `_visit_generic`" in report
     assert "extract_symbols" in report
     assert "7 call sites" in report
-    assert "```mermaid" in report
+    assert "https://github.com/RajX-dev/N3MO/blob/abc1234/n3mo/core/symbol_extractor.py#L86" in report
+    assert "Static AST call graph only" in report
 
 
 def test_format_impact_markdown_empty_is_safe():
@@ -274,28 +274,38 @@ def test_format_impact_markdown_empty_is_safe():
 def test_large_pr_output_is_compact_and_caps_mermaid_nodes():
     merged_impacts = {}
     for i in range(40):
-        merged_impacts[f"src/mod_{i}.py::isolated_fn_{i}"] = {
-            "name": f"isolated_fn_{i}",
+        merged_impacts[f"src/mod_{i}.py::added_helper_{i}"] = {
+            "name": f"added_helper_{i}",
             "file_path": f"src/mod_{i}.py",
             "line": 10,
-            "status": "Modified",
-            "callers": [],
+            "status": "Added",
+            "change_kind": "added",
+            "callers": [
+                {"source": "caller_0_0", "file_path": "n3mo/cli/cli.py", "depth": 1, "target": f"added_helper_{i}", "lines": [5]}
+            ],
         }
-    for i in range(10):
-        merged_impacts[f"src/core_{i}.py::hot_fn_{i}"] = {
+    for i in range(6):
+        merged_impacts[f"n3mo/core/core_{i}.py::hot_fn_{i}"] = {
             "name": f"hot_fn_{i}",
-            "file_path": f"src/core_{i}.py",
+            "file_path": f"n3mo/core/core_{i}.py",
             "line": 20,
             "status": "Modified",
+            "change_kind": "signature" if i == 0 else "body",
             "callers": [
                 {
-                    "source": f"caller_{i}_{j}",
-                    "file_path": f"src/app_{j}.py",
+                    "source": "cmd_diff" if i == 0 else f"caller_{i}",
+                    "file_path": "n3mo/cli/cli.py" if i == 0 else "n3mo/worker.py",
                     "depth": 1,
                     "target": f"hot_fn_{i}",
-                    "lines": [5],
-                }
-                for j in range(3)
+                    "lines": [12],
+                },
+                {
+                    "source": f"test_hot_{i}",
+                    "file_path": "tests/test_core.py",
+                    "depth": 1,
+                    "target": f"hot_fn_{i}",
+                    "lines": [30],
+                },
             ],
         }
 
@@ -303,16 +313,20 @@ def test_large_pr_output_is_compact_and_caps_mermaid_nodes():
     node_lines = [line for line in mermaid.splitlines() if '["' in line and ':::' in line]
     assert len(node_lines) <= 18
     assert 'subgraph Modified_Files ["Modified Files"]' in mermaid
-    assert "isolated_fn_0" not in mermaid
+    assert "added_helper_0" not in mermaid
+    assert "Legend:" in mermaid
 
-    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 41, 8225)
+    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 41, 8225, head_sha="deadbeef")
     assert "<!-- n3mo-impact-report -->" in report
-    assert "| File | Modified Symbols | Cross-File Callers | Impacted Files | Same-File | Risk |" in report
-    assert "40 isolated (0 callers)" in report
-    assert "<summary><b>File-Level Blast Radius Graph" in report
-    assert "<summary><b>Symbol Breakdown (top 10 impacted symbols)</b></summary>" in report
-    assert "<summary><b>40 modified symbols with 0 callers" in report
-    assert "<summary><b>🔍 Impact Details (10 symbols)</b></summary>" in report
+    assert "signature change in `hot_fn_0`" in report
+    assert "Reaches:" in report
+    assert "CLI (`cmd_diff`)" in report
+    assert "worker (`caller_1`" in report
+    assert "exercised by tests" in report
+    assert "40 new helpers (no external callers)" in report
+    assert "<summary><b>File-Level Blast Radius Graph</b></summary>" in report
+    assert "https://github.com/RajX-dev/N3MO/blob/deadbeef/" in report
+    assert "Static AST call graph only" in report
     assert len(report) < 15_000
 
 
