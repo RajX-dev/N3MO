@@ -1,10 +1,10 @@
 # Contributing to N3MO
 
-First off, thank you for considering contributing to N3MO! 🎉 
+First off, thank you for considering contributing to N3MO! 🎉
 
-N3MO is an **Open Core** platform. Contributions from the community are what make our structural code intelligence layer robust, stable, and feature-rich across dozens of programming languages.
+N3MO is an **Open Core** platform. Contributions from the community help make our structural code intelligence layer robust, stable, and feature-rich across dozens of programming languages.
 
-Whether you're fixing a bug, adding a new Tree-sitter grammar, or improving our documentation, we want to make your experience as smooth as possible.
+Whether you're fixing a bug, adding a new Tree-sitter grammar, or improving documentation, we want to make your experience as smooth as possible.
 
 ---
 
@@ -17,10 +17,10 @@ Since we are building this in public, communication is key. Please follow these 
 * **Good First Issues:** If you're new to the codebase, check the `good first issue` or `help wanted` tags in the issue tracker. Drop a comment saying "I'd like to work on this!" so we can assign it to you.
 
 ### ⚠️ Scope Boundary Clause (Strict Open Core Policy)
-N3MO operates on a strict Open Core model to protect our commercial infrastructure while fostering a vibrant open-source ecosystem. 
+N3MO operates on a strict Open Core model to protect our commercial infrastructure while fostering a vibrant open-source ecosystem.
 
 * **What we accept PRs for:** The core local CLI parser, the Tree-sitter AST mapping engine, Postgres graph schemas, and local MCP server interfaces.
-* **What we DO NOT accept PRs for:** Any features attempting to implement local CI/CD webhooks, multi-tenant database scaling, enterprise single sign-on (SSO), or automated GitHub timeline integrations. These are proprietary components managed exclusively by our commercial team at **[n3mo.shop](https://n3mo.shop)**. Please respect this commercial boundary.
+* **What we DO NOT accept PRs for:** Any features attempting to implement local CI/CD webhooks, multi-tenant database scaling, enterprise single sign-on (SSO), or automated GitHub timeline integrations. These are proprietary components managed exclusively by our commercial team at [n3mo.shop](https://n3mo.shop). Please respect this commercial boundary.
 
 ---
 
@@ -93,12 +93,9 @@ pytest tests/
    git push origin feature/your-feature-name
    ```
 5. **Open a Pull Request** against the `main` branch of the original N3MO repository. Fill out the PR template completely and link the issue you are fixing.
+6. **Sign the Individual Contributor License Agreement (ICLA)** when CLA Assistant prompts you on the pull request. Read [`.github/CLA.md`](.github/CLA.md) before signing. The CLA check must pass before a contribution can be merged.
 
----
-
-## 📜 Contributor License Agreement (Inbound = Outbound)
-
-By submitting a pull request, patch, or other contribution to this repository, you grant the project maintainer (**Raj Shekhar**) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable copyright and patent license to use, reproduce, modify, sublicense, distribute, and relicense your contribution as part of both the public **N3MO** distribution and commercial / enterprise editions (such as **N3MO SaaS** and **N3MO Enterprise**). You confirm that you have the legal right to grant this license for all code you submit.
+Contributions are licensed to the project under the terms of the [ICLA](.github/CLA.md), not by an implied license arising from submitting a pull request. The ICLA lets the project distribute contributions under AGPL-3.0 and, where offered, separate commercial licenses; you keep ownership of your work. A Developer Certificate of Origin (DCO) is not a substitute for this copyright and patent license grant.
 
 ---
 
