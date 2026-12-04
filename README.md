@@ -8,7 +8,7 @@
 ![N3MO Banner](https://img.shields.io/badge/N3MO-Code%20Intelligence%20Layer-blue?style=for-the-badge)
 [![SaaS Pipeline](https://img.shields.io/badge/Enterprise_CI%2FCD-Deployed_on_n3mo.shop-7B61FF?style=for-the-badge&logo=vercel)](https://n3mo.shop)
 [![PyPI version](https://img.shields.io/pypi/v/n3mo?style=for-the-badge&logo=pypi&logoColor=white)](https://pypi.org/project/n3mo/)
-[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm_Noncommercial_1.0.0-green?style=for-the-badge)](LICENSE)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-059669?style=for-the-badge)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10+-3776AB?style=for-the-badge&logo=python)](https://www.python.org)
 [![Zero Docker](https://img.shields.io/badge/SQLite-Zero_Docker_Default-0F766E?style=for-the-badge&logo=sqlite&logoColor=white)](#installation)
 [![Status](https://img.shields.io/badge/status-stable-brightgreen?style=for-the-badge)]()
@@ -28,7 +28,7 @@
 > 
 > **[Automate PR blast-radius checks & commercial licensing at n3mo.shop →](https://n3mo.shop)**
 
-**📜 Licensed under PolyForm Noncommercial 1.0.0 + [Commercial Exceptions](COMMERCIAL.md)** — Free for solo workstation use & public open-source repos. • [Private CI / Devtool OEM / Enterprise →](COMMERCIAL.md)
+**📜 Dual-Licensed under [AGPL-3.0](LICENSE) + [Commercial License](COMMERCIAL.md)** — Free for individuals, open source, and internal team use. • [Hosted SaaS / Devtool OEM / Enterprise →](COMMERCIAL.md)
 
 [What is N3MO](#-what-is-n3mo) • [Capabilities](#-core-capabilities) • [Installation](#-installation) • [Usage](#-usage) • [MCP](#-model-context-protocol-mcp) • [CI/CD SaaS](#%EF%B8%8F-enterprise-cicd-automation-the-saas-pivot) • [Benchmarks](#-benchmarks) • [Tutorial](#-tutorial) • [Sponsor](#-sponsor)
 
@@ -354,9 +354,9 @@ To configure Claude to run N3MO impact queries proactively before changing code 
 4. Click Save, and Cursor will instantly be able to index and query your workspace blast radius.
 
 ### 🏢 Team CI & Commercial Automation
-*Using N3MO across private team repositories or commercial developer tools?* Individual engineers can run local zero-Docker SQLite indexing and MCP with no setup overhead.
+*Using N3MO across team repositories or commercial developer tools?* Individual engineers and teams can run local zero-Docker SQLite indexing and MCP under **AGPL-3.0** with no setup overhead.
 
-Teams automating private PR blast-radius checks or devtool makers embedding N3MO commercially can get a commercial license at **[n3mo.shop](https://n3mo.shop)** (see **[COMMERCIAL.md](COMMERCIAL.md)** for full PolyForm exception terms).
+Teams wanting managed PR automation or devtool makers embedding N3MO inside commercial products without AGPL obligations can get a commercial license at **[n3mo.shop](https://n3mo.shop)** (see **[COMMERCIAL.md](COMMERCIAL.md)**).
 
 ### 🧰 Available MCP Tools
 
@@ -541,14 +541,12 @@ pytest tests/
 ---
 
 
-## 📜 License & Commercial Exceptions
+## 📜 License & Dual Licensing
 
-N3MO uses **PolyForm Noncommercial 1.0.0** with explicit **written commercial exceptions** documented in **[COMMERCIAL.md](COMMERCIAL.md)**:
+N3MO is **open source under [AGPL-3.0](LICENSE)** with commercial licensing available in **[COMMERCIAL.md](COMMERCIAL.md)**:
 
-* ✅ **Free for individual local evaluation & solo workstation use** — run CLI queries, `n3mo diff`, local SQLite indexing, and local MCP on your workstation (including commercial codebases).
-* ✅ **Free forever for public open-source repositories** — run PR blast-radius analysis in public repos with zero limits.
-* ✅ **Free for personal projects & academic research** (including DTU IIF pilots).
-* 💳 **Paid License Required ([n3mo.shop](https://n3mo.shop))** — private commercial CI/CD gates, shared team infrastructure, commercial OEM / devtool embedding, and air-gapped enterprise/bank/government deployments.
+* ✅ **Free for individuals, open source, and internal company use** — run CLI queries, `n3mo diff`, local SQLite indexing, and local MCP inside your team with zero obligation to open-source your own codebase.
+* 💳 **Commercial License Required ([n3mo.shop](https://n3mo.shop))** — embedding N3MO in proprietary products/devtools without AGPL-3.0, offering hosted multi-tenant services, or enterprise VPC/air-gapped support & SLAs.
 
 See [LICENSE](LICENSE) and [COMMERCIAL.md](COMMERCIAL.md) for full details.
 
