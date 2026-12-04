@@ -152,7 +152,7 @@ def main():
         
         # 5. Format and post report
         markdown_report = format_impact_markdown(
-            merged_impacts, target_repo, int(pr_number), total_lines, head_sha=head_sha
+            merged_impacts, target_repo, int(pr_number), total_lines, head_sha=head_sha, repo_dir=repo_dir
         )
         
         logger.info("Posting report to GitHub PR...")

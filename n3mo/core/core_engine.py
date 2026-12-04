@@ -227,11 +227,15 @@ def get_impact_for_changed_files(
                     symbols_to_analyze.append((sym_id, name, file_path, start_line, sig_touched))
 
             for (sym_id, name, file_path, start_line, sig_touched) in symbols_to_analyze:
-                chain_rows = fetch_blast_radius_rows(cur, sym_id, max_depth=max_depth, conn=conn)
+                test_fetch_depth = max(max_depth, 6)
+                chain_rows = fetch_blast_radius_rows(cur, sym_id, max_depth=test_fetch_depth, conn=conn)
 
-                # Deduplicate callers by (source_file, source_name)
+                # Deduplicate callers by (source_file, source_name); keep prod callers <= max_depth,
+                # while preserving deeper tests/ callers up to depth 6 for test linkage.
                 caller_map: dict[tuple[str, str], dict] = {}
                 for (src_id, src_name, src_file, tgt_id, tgt_name, depth) in chain_rows:
+                    if depth > max_depth and not _is_test_file(src_file):
+                        continue
                     src_key = (src_file, src_name)
                     if src_key not in caller_map or depth < caller_map[src_key]["depth"]:
                         caller_map[src_key] = {
@@ -570,12 +574,57 @@ def _format_call_site_links(
     return f" — {len(nums)} call site{suffix} ({preview})"
 
 
-def _qualify_caller(file_path: str, source_name: str) -> str:
-    """Return module-qualified caller name (e.g. 'core_engine.get_project_id')."""
+def _qualify_caller(file_path: str, source_name: str, colliding_stems: set[str] | None = None) -> str:
+    """Return module-qualified caller name (e.g. 'core_engine.get_project_id', or 'cli/utils.fn' on stem collision)."""
     if not file_path:
         return source_name
-    stem = file_path.replace("\\", "/").split("/")[-1].rsplit(".", 1)[0]
+    parts = [p for p in file_path.replace("\\", "/").split("/") if p]
+    if not parts:
+        return source_name
+    stem = parts[-1].rsplit(".", 1)[0]
+    if colliding_stems and stem in colliding_stems and len(parts) >= 2:
+        return f"{parts[-2]}/{stem}.{source_name}"
     return f"{stem}.{source_name}" if stem else source_name
+
+
+def _scan_test_references(repo_dir: str, symbol_names: set[str]) -> set[str]:
+    """Scan test files for mock.patch targets, direct references, and CLI/MCP runner dispatches."""
+    if not repo_dir or not symbol_names or not os.path.isdir(repo_dir):
+        return set()
+
+    matched: set[str] = set()
+    # Map CLI/MCP runner dispatch strings to their handler symbols when relevant
+    dispatch_map = {
+        "cmd_diff": ['"diff"', "'diff'", "cmd_diff"],
+        "cmd_impact": ['"impact"', "'impact'", "cmd_impact"],
+        "handle_call_tool": ["handle_call_tool", "n3mo_diff_impact", "n3mo_get_blast_radius"],
+    }
+
+    for root, dirs, files in os.walk(repo_dir):
+        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", ".venv", "venv", "__pycache__"}]
+        for fname in files:
+            fpath = os.path.join(root, fname)
+            rel_path = os.path.relpath(fpath, repo_dir).replace("\\", "/")
+            if not _is_test_file(rel_path) or not fname.endswith((".py", ".ts", ".js", ".go", ".rb", ".kt")):
+                continue
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+            except OSError:
+                continue
+
+            for sym in symbol_names:
+                if sym in matched:
+                    continue
+                if sym in content:
+                    matched.add(sym)
+                    continue
+                for needle in dispatch_map.get(sym, []):
+                    if needle in content:
+                        matched.add(sym)
+                        break
+
+    return matched
 
 
 def format_impact_markdown(
@@ -584,6 +633,7 @@ def format_impact_markdown(
     pr_number: int,
     total_lines: int = 0,
     head_sha: str = "",
+    repo_dir: str = "",
 ) -> str:
     if not merged_impacts:
         return (
@@ -668,13 +718,13 @@ def format_impact_markdown(
         verdict_badge = "⚠️ Medium risk"
         verdict_detail = f"signature change in `{sig_with_callers[0]['name']}`"
     elif impacted_existing:
-        verdict_badge = "🟡 Low-Medium risk"
+        verdict_badge = "✅ Low risk"
+        change_noun = "body-only change" if len(impacted_existing) == 1 else "body-only changes"
         ep_note = (
-            f"reaches {len(entry_points)} entry point{'s' if len(entry_points) != 1 else ''} with no static test callers"
-            if entry_points and not tested_symbols_or_files
+            f"reaches {len(entry_points)} entry point{'s' if len(entry_points) != 1 else ''}"
+            if entry_points
             else "external callers impacted"
         )
-        change_noun = "body-only change" if len(impacted_existing) == 1 else "body-only changes"
         verdict_detail = f"{change_noun}; {ep_note}"
     else:
         verdict_badge = "✅ Low risk"
@@ -691,10 +741,27 @@ def format_impact_markdown(
         markdown += f"- **Reaches:** {', '.join(reaches_parts)}\n"
 
     if impacted_existing:
+        # Detect stem collisions (e.g. cli/utils.py vs core/utils.py)
+        stem_paths: dict[str, set[str]] = {}
+        for c in all_prod_callers.values():
+            fp = c.get('file_path', '').replace("\\", "/")
+            if fp:
+                st = fp.split("/")[-1].rsplit(".", 1)[0]
+                stem_paths.setdefault(st, set()).add(fp)
+        colliding_stems = {st for st, fps in stem_paths.items() if len(fps) > 1}
+
+        # Supplement AST test linkage with mock.patch / string / CLI / MCP test scan
+        if repo_dir:
+            candidate_syms = {d['name'] for d in impacted_existing} | {
+                c['source'] for c in all_prod_callers.values()
+            }
+            tested_symbols_or_files.update(_scan_test_references(repo_dir, candidate_syms))
+
         covered_callers = [
-            _qualify_caller(c.get('file_path', ''), c['source'])
+            _qualify_caller(c.get('file_path', ''), c['source'], colliding_stems)
             for c in all_prod_callers.values()
-            if c.get('file_path', '').replace("\\", "/") in tested_symbols_or_files
+            if c['source'] in tested_symbols_or_files
+            or c.get('file_path', '').replace("\\", "/") in tested_symbols_or_files
             or any(
                 d['name'] in tested_symbols_or_files
                 for d in impacted_existing
@@ -702,9 +769,9 @@ def format_impact_markdown(
             )
         ]
         untested_callers = [
-            _qualify_caller(c.get('file_path', ''), c['source'])
+            _qualify_caller(c.get('file_path', ''), c['source'], colliding_stems)
             for c in all_prod_callers.values()
-            if _qualify_caller(c.get('file_path', ''), c['source']) not in covered_callers
+            if _qualify_caller(c.get('file_path', ''), c['source'], colliding_stems) not in covered_callers
         ]
         total_prod = len(all_prod_callers)
         cov_count = len(covered_callers)
@@ -712,11 +779,11 @@ def format_impact_markdown(
             shown_untested = untested_callers if len(untested_callers) <= 6 else untested_callers[:4]
             extra_untested = len(untested_callers) - len(shown_untested)
             extra_txt = f" (+{extra_untested} more)" if extra_untested > 0 else ""
-            untested_preview = f" · **No static test caller:** `{'`, `'.join(shown_untested)}`{extra_txt}"
+            untested_preview = f" · **No static test link:** `{'`, `'.join(shown_untested)}`{extra_txt}"
         else:
             untested_preview = ""
         markdown += (
-            f"- **Tests (static, depth ≤ 3):** {cov_count}/{total_prod} callers linked to `tests/`"
+            f"- **Tests (static):** {cov_count}/{total_prod} callers linked to `tests/`"
             f"{untested_preview}\n"
         )
 

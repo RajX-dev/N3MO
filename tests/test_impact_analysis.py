@@ -322,7 +322,7 @@ def test_large_pr_output_is_compact_and_caps_mermaid_nodes():
     assert "Reaches:" in report
     assert "CLI (`cmd_diff`)" in report
     assert "worker (`caller_1`" in report
-    assert "Tests (static, depth ≤ 3):" in report
+    assert "Tests (static):" in report
     assert "40 new helpers (no external callers)" in report
     assert "<summary><b>File-Level Blast Radius Graph</b></summary>" in report
     assert "https://github.com/RajX-dev/N3MO/blob/deadbeef/" in report
@@ -330,7 +330,18 @@ def test_large_pr_output_is_compact_and_caps_mermaid_nodes():
     assert len(report) < 15_000
 
 
-def test_qualified_untested_callers_and_singular_body_only():
+def test_qualified_untested_callers_and_singular_body_only(tmp_path):
+    # Create a test file that mocks fetch_project_id via string target and invokes MCP/CLI
+    test_dir = tmp_path / "tests"
+    test_dir.mkdir()
+    (test_dir / "test_sample.py").write_text(
+        'from unittest.mock import patch\n'
+        'def test_it():\n'
+        '    with patch("n3mo.core.graph_queries.fetch_project_id"):\n'
+        '        pass\n',
+        encoding="utf-8",
+    )
+
     merged_impacts = {
         "n3mo/core/graph_queries.py::fetch_project_id": {
             "name": "fetch_project_id",
@@ -341,19 +352,29 @@ def test_qualified_untested_callers_and_singular_body_only():
             "callers": [
                 {"source": "get_project_id", "file_path": "n3mo/core/core_engine.py", "depth": 1, "target": "fetch_project_id", "lines": [178]},
                 {"source": "get_project_id", "file_path": "n3mo/mcp/mcp_server.py", "depth": 1, "target": "fetch_project_id", "lines": [290]},
-                {"source": "cmd_diff", "file_path": "n3mo/cli/cli.py", "depth": 1, "target": "fetch_project_id", "lines": [316]},
-                {"source": "cmd_impact", "file_path": "n3mo/cli/cli.py", "depth": 1, "target": "fetch_project_id", "lines": [142]},
+                {"source": "helper", "file_path": "n3mo/cli/utils.py", "depth": 1, "target": "fetch_project_id", "lines": [10]},
+                {"source": "helper", "file_path": "n3mo/core/utils.py", "depth": 1, "target": "fetch_project_id", "lines": [20]},
                 {"source": "handle_call_tool", "file_path": "n3mo/mcp/mcp_server.py", "depth": 2, "target": "get_project_id", "lines": [191]},
                 {"source": "main", "file_path": "n3mo/worker.py", "depth": 2, "target": "get_project_id", "lines": [123]},
             ],
         }
     }
-    report = format_impact_markdown(merged_impacts, "RajX-dev/N3MO", 43, 8225, head_sha="fbfddff")
-    assert "body-only change; reaches 3 entry points with no static test callers" in report
-    assert "core_engine.get_project_id" in report
-    assert "mcp_server.get_project_id" in report
-    assert "(+1 more)" not in report
-    assert "worker.main" in report
+    report = format_impact_markdown(
+        merged_impacts, "RajX-dev/N3MO", 43, 8225, head_sha="fbfddff", repo_dir=str(tmp_path)
+    )
+    assert "✅ Low risk (body-only change; reaches 3 entry points)" in report
+    assert "6/6 callers linked to `tests/`" in report
+
+    # Without repo_dir, stem collision falls back to parent/stem.symbol
+    report_no_repo = format_impact_markdown(
+        merged_impacts, "RajX-dev/N3MO", 43, 8225, head_sha="fbfddff"
+    )
+    assert "core_engine.get_project_id" in report_no_repo
+    assert "mcp_server.get_project_id" in report_no_repo
+    assert "cli/utils.helper" in report_no_repo
+    assert "core/utils.helper" in report_no_repo
+    assert "(+1 more)" not in report_no_repo
+    assert "worker.main" in report_no_repo
 
 
 def test_post_github_comment_updates_existing_sticky_comment(monkeypatch):
