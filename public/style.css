@@ -580,7 +580,7 @@ h1 {
 .tag-red   { color: #ff453a; }
 
 /* ── Pricing ── */
-.pricing-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; align-items: stretch; }
+.pricing-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; align-items: stretch; max-width: 1080px; margin: 0 auto; }
 .price-card {
     background: rgba(255,255,255,0.03);
     border: 1px solid rgba(255,255,255,0.07);

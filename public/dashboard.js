@@ -325,7 +325,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 dbStatus === 'cancelled' ||
                 dbStatus === 'past_due' ||
                 planType === 'none' ||
-                planType === 'free' ||
                 (diffMs !== null && diffMs <= 0);
 
             const hasAccess = !isExpired && (dbStatus === 'active' || isTrial);
@@ -435,7 +434,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 kpiPlanName.textContent = hasAccess ? (isTrial ? `${planLabel} Trial` : planLabel) : (planType !== 'none' ? `${planLabel} (Expired)` : 'Unlicensed');
                 kpiPlanSub.textContent = hasAccess
-                    ? (isTrial ? '15-day complimentary trial' : 'Active SaaS subscription')
+                    ? (isTrial ? '15-day complimentary trial' : (planType === 'free' ? 'Free OSS & Starter plan' : 'Active SaaS subscription'))
                     : 'Upgrade required for PR checks';
 
                 if (!hasAccess && (dbStatus !== 'none' && planType !== 'none')) {
@@ -453,7 +452,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     kpiTimeBar.classList.remove('is-warn', 'is-danger');
                     if (diffDays <= 5) kpiTimeBar.classList.add('is-warn');
                 } else if (hasAccess) {
-                    subExpiresEl.textContent = 'Lifetime';
+                    subExpiresEl.textContent = planType === 'free' ? 'Free Forever' : 'Lifetime';
                     subExpiresEl.style.color = 'var(--accent-green)';
                     kpiExpiryDate.textContent = 'No expiration date';
                     kpiTimeBar.style.width = '100%';
