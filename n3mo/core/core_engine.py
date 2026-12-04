@@ -113,23 +113,99 @@ def merge_impacts(base_impacts: dict, head_impacts: dict) -> dict:
 
 
 
+N3MO_COMMENT_MARKER = "<!-- n3mo-impact-report -->"
+
+
 def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int, total_lines: int) -> str:
     if (not merged_impacts):
-        return '### ◈ N3MO Pull Request Impact Analysis\n\n✓ **Safe to change:** No active symbols were modified/affected in this Pull Request.'
-    sorted_symbols = sorted(merged_impacts.items(), key=(lambda x: (x[1]['status'], x[0])))
-    markdown = '### ◈ N3MO Pull Request Impact Analysis\n\n'
-    markdown += f'''Analyzed {total_lines:,} lines of code. Below is the blast radius report for changes in PR #{pr_number}.
+        return (
+            f'{N3MO_COMMENT_MARKER}\n'
+            '### ◈ N3MO Pull Request Impact Analysis\n\n'
+            '✓ **Safe to change:** No active symbols were modified/affected in this Pull Request.'
+        )
 
-'''
-    markdown += '| File | Symbol | Status | Direct Callers | Total Impacted | Details |\n'
-    markdown += '| :--- | :--- | :--- | :---: | :---: | :--- |\n'
+    impacted_symbols = sorted(
+        ((name, data) for (name, data) in merged_impacts.items() if data.get('callers')),
+        key=(lambda x: (-len(x[1]['callers']), x[1]['file_path'], x[0])),
+    )
+    isolated_symbols = sorted(
+        ((name, data) for (name, data) in merged_impacts.items() if not data.get('callers')),
+        key=(lambda x: (x[1]['file_path'], x[0])),
+    )
+
+    total_symbols = len(merged_impacts)
+    markdown = f'{N3MO_COMMENT_MARKER}\n'
+    markdown += '### ◈ N3MO Pull Request Impact Analysis\n\n'
+    markdown += (
+        f"Analyzed **{total_lines:,} lines of code** across **{total_symbols} modified "
+        f"symbol{'s' if total_symbols != 1 else ''}** in PR #{pr_number} — "
+        f"**{len(impacted_symbols)} with callers**, **{len(isolated_symbols)} isolated (0 callers)**.\n\n"
+    )
+
+    if not impacted_symbols:
+        markdown += '✓ **Low Blast Radius:** None of the modified symbols have active callers in the repository.\n\n'
+        markdown += f'<details>\n<summary><b>View {len(isolated_symbols)} modified symbols (0 callers)</b></summary>\n\n'
+        for (name, data) in isolated_symbols[:50]:
+            markdown += f"- `{data['file_path']}:{data['line']}` — `{name}` ({data['status']})\n"
+        if len(isolated_symbols) > 50:
+            markdown += f"- *...and {len(isolated_symbols) - 50} more*\n"
+        markdown += '\n</details>\n'
+        return markdown
+
+    if len(impacted_symbols) > 5:
+        file_stats: dict[str, dict] = {}
+        for (name, data) in impacted_symbols:
+            fp = data['file_path']
+            entry = file_stats.setdefault(fp, {
+                'symbols': 0,
+                'cross_callers': set(),
+                'ext_files': set(),
+                'same_callers': set(),
+            })
+            entry['symbols'] += 1
+            for c in data.get('callers', []):
+                c_fp = c.get('file_path', '')
+                c_id = (c_fp, c.get('source', ''))
+                if c_fp and c_fp != fp:
+                    entry['cross_callers'].add(c_id)
+                    entry['ext_files'].add(c_fp)
+                else:
+                    entry['same_callers'].add(c_id)
+
+        ranked_files = sorted(
+            file_stats.items(),
+            key=lambda kv: (-len(kv[1]['ext_files']), -len(kv[1]['cross_callers']), -len(kv[1]['same_callers']), kv[0]),
+        )
+        markdown += '| File | Modified Symbols | Cross-File Callers | Impacted Files | Same-File | Risk |\n'
+        markdown += '| :--- | :---: | :---: | :---: | :---: | :--- |\n'
+        for fp, st in ranked_files[:20]:
+            ext_count = len(st['ext_files'])
+            cross_count = len(st['cross_callers'])
+            same_count = len(st['same_callers'])
+            if ext_count >= 3 or cross_count >= 5:
+                risk = '🔴 High'
+            elif ext_count >= 1:
+                risk = '🟠 Medium'
+            else:
+                risk = '🟢 Internal'
+            markdown += f"| `{fp}` | {st['symbols']} | {cross_count} | {ext_count} | {same_count} | {risk} |\n"
+        if len(ranked_files) > 20:
+            markdown += f"\n*Showing top 20 of {len(ranked_files)} impacted files.*\n"
+        markdown += '\n'
+
+    max_table_rows = 20
+    shown_symbols = impacted_symbols[:max_table_rows]
+    symbol_table = '| File | Symbol | Status | Direct Callers | Total Impacted | Details |\n'
+    symbol_table += '| :--- | :--- | :--- | :---: | :---: | :--- |\n'
     details_sections = []
-    for (name, data) in sorted_symbols:
+    for (name, data) in shown_symbols:
         status = data['status']
         file_path = data['file_path']
         line = data['line']
         callers = data['callers']
-        direct_count = len([c for c in callers if (c['depth'] == 1)])
+        direct_callers = [c for c in callers if (c['depth'] == 1)]
+        ripple_callers = [c for c in callers if (c['depth'] > 1)]
+        direct_count = len(direct_callers)
         total_count = len(callers)
         status_badge = f' `{status}`'
         if (status == 'Modified'):
@@ -138,39 +214,61 @@ def format_impact_markdown(merged_impacts: dict, repo_name: str, pr_number: int,
             status_badge = ' 🟢 `Added`'
         elif (status == 'Deleted'):
             status_badge = ' 🔴 `Deleted`'
-        markdown += f'''| `{file_path}` | `{name}` | {status_badge} | {direct_count} | {total_count} | [View Details](#{name.lower()}) |
-'''
-        details = f'''<a name="{name.lower()}"></a>
-'''
-        details += f'''#### ◉ `{name}` ({status})
-'''
-        details += f'''*   **Location:** `{file_path}:{line}`
-'''
-        if (not callers):
-            details += '*   **Blast Radius:** 0 callers (safe to change, no dependencies found).\n'
-        else:
-            direct_callers = [c for c in callers if (c['depth'] == 1)]
-            ripple_callers = [c for c in callers if (c['depth'] > 1)]
-            if direct_callers:
-                details += '*   **Direct Callers:**\n'
-                for c in direct_callers:
-                    details += f'''    *   `{c['source']}` (`{c['file_path']}:{c['line']}`)
-'''
-            if ripple_callers:
-                details += f'''
-<details>
-<summary><b>View {len(ripple_callers)} Ripple Effects</b></summary>
-
-'''
-                for c in sorted(ripple_callers, key=(lambda x: x['depth'])):
-                    indent = ('  ' * (c['depth'] - 1))
-                    details += f'''{indent}* ─▸ `{c['source']}` (`{c['file_path']}:{c['line']}`)
-'''
-                details += '\n</details>\n'
+        symbol_table += f"| `{file_path}` | `{name}` | {status_badge} | {direct_count} | {total_count} | [View Details](#{name.lower()}) |\n"
+        details = f'<a name="{name.lower()}"></a>\n'
+        details += f"#### ◉ `{name}` ({status})\n"
+        details += f"*   **Location:** `{file_path}:{line}`\n"
+        if direct_callers:
+            details += f"*   **Direct Callers ({len(direct_callers)}):**\n"
+            for c in direct_callers[:15]:
+                details += f"    *   `{c['source']}` (`{c['file_path']}:{c['line']}`)\n"
+            if len(direct_callers) > 15:
+                details += f"    *   *...and {len(direct_callers) - 15} more direct callers*\n"
+        if ripple_callers:
+            details += f"\n<details>\n<summary><b>View {len(ripple_callers)} Ripple Effects</b></summary>\n\n"
+            for c in sorted(ripple_callers, key=(lambda x: x['depth']))[:30]:
+                indent = ('  ' * (c['depth'] - 1))
+                details += f"{indent}* ─▸ `{c['source']}` (`{c['file_path']}:{c['line']}`)\n"
+            if len(ripple_callers) > 30:
+                details += f"*   *...and {len(ripple_callers) - 30} more downstream callers*\n"
+            details += '\n</details>\n'
         details_sections.append(details)
+
+    if len(impacted_symbols) > max_table_rows:
+        symbol_table += f"\n*Showing top {max_table_rows} of {len(impacted_symbols)} impacted symbols sorted by blast radius.*\n"
+
+    if len(impacted_symbols) > 5:
+        markdown += (
+            f"<details>\n"
+            f"<summary><b>Symbol Breakdown (top {len(shown_symbols)} impacted symbols)</b></summary>\n\n"
+            f"{symbol_table}\n"
+            "</details>\n"
+        )
+    else:
+        markdown += symbol_table
+
+    if isolated_symbols:
+        markdown += f"\n<details>\n<summary><b>{len(isolated_symbols)} modified symbol{'s' if len(isolated_symbols) != 1 else ''} with 0 callers (safe to change)</b></summary>\n\n"
+        for (name, data) in isolated_symbols[:50]:
+            markdown += f"- `{data['file_path']}:{data['line']}` — `{name}` ({data['status']})\n"
+        if len(isolated_symbols) > 50:
+            markdown += f"- *...and {len(isolated_symbols) - 50} more*\n"
+        markdown += '\n</details>\n'
+
     markdown += '\n---\n\n'
-    markdown += '### 🔍 Impact Details\n\n'
-    markdown += '\n'.join(details_sections)
+    if len(shown_symbols) > 5:
+        markdown += (
+            f"<details>\n"
+            f"<summary><b>🔍 Impact Details ({len(shown_symbols)} symbols)</b></summary>\n\n"
+            + '\n'.join(details_sections)
+            + '\n</details>\n'
+        )
+    else:
+        markdown += '### 🔍 Impact Details\n\n'
+        markdown += '\n'.join(details_sections)
+
+    if len(markdown) > 60_000:
+        markdown = markdown[:59_500] + '\n\n*...report truncated to fit GitHub comment size limits.*\n'
     return markdown
 
 
@@ -189,13 +287,35 @@ def post_github_comment(repo_name: str, pr_number: int, body_markdown: str, inst
         print(body_markdown)
         print('\n----------------------\n')
         return {'status': 'printed_locally', 'reason': 'no_credentials'}
-    url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments'
-    req = urllib.request.Request(url, data=json.dumps({'body': body_markdown}).encode('utf-8'), headers={'Authorization': f'token {token}', 'Accept': 'application/vnd.github.v3+json', 'Content-Type': 'application/json', 'User-Agent': 'N3MO-Impact-Tracker'}, method='POST')
+    headers = {'Authorization': f'token {token}', 'Accept': 'application/vnd.github.v3+json', 'Content-Type': 'application/json', 'User-Agent': 'N3MO-Impact-Tracker'}
+    existing_comment_id = None
+    if N3MO_COMMENT_MARKER in body_markdown:
+        list_url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments?per_page=100'
+        list_req = urllib.request.Request(list_url, headers=headers, method='GET')
+        try:
+            with urllib.request.urlopen(list_req) as resp:
+                comments = json.loads(resp.read().decode())
+                for c in reversed(comments):
+                    if N3MO_COMMENT_MARKER in (c.get('body') or ''):
+                        existing_comment_id = c.get('id')
+                        break
+        except Exception as e:
+            logger.debug(f'Could not list existing PR comments for sticky update: {e}')
+
+    if existing_comment_id:
+        url = f'https://api.github.com/repos/{repo_name}/issues/comments/{existing_comment_id}'
+        method = 'PATCH'
+    else:
+        url = f'https://api.github.com/repos/{repo_name}/issues/{pr_number}/comments'
+        method = 'POST'
+
+    req = urllib.request.Request(url, data=json.dumps({'body': body_markdown}).encode('utf-8'), headers=headers, method=method)
     try:
         with urllib.request.urlopen(req) as resp:
             data = json.loads(resp.read().decode())
-            logger.info(f'Successfully posted comment to PR #{pr_number}')
-            return {'status': 'posted', 'comment_id': data.get('id')}
+            action = 'updated' if existing_comment_id else 'posted'
+            logger.info(f'Successfully {action} comment to PR #{pr_number}')
+            return {'status': action, 'comment_id': data.get('id')}
     except urllib.error.HTTPError as e:
         err_msg = e.read().decode()
         logger.error(f'Failed to post comment: {e.code} - {err_msg}')
