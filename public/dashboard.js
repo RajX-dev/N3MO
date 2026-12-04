@@ -1,10 +1,10 @@
 const PLAN_META = {
-    none: { label: 'No Active Plan', next: 'pro', nextLabel: 'Start Pro Plan ($69/mo)' },
-    free: { label: 'No Active Plan', next: 'pro', nextLabel: 'Start Pro Plan ($69/mo)' },
-    standard: { label: 'Standard', next: 'pro', nextLabel: 'Upgrade to Pro ($69/mo)' },
-    pro: { label: 'Pro', next: 'team_basic', nextLabel: 'Upgrade to Team Basic ($199/mo)' },
-    team_basic: { label: 'Team Basic', next: 'team_pro', nextLabel: 'Upgrade to Team Pro ($399/mo)' },
-    team_pro: { label: 'Team Pro', next: null, nextLabel: null },
+    none: { label: 'No Active Plan', next: 'free', nextLabel: 'Start Free Plan ($0/mo)' },
+    free: { label: 'Free', next: 'standard', nextLabel: 'Upgrade to Standard ($15/mo)' },
+    standard: { label: 'Standard', next: 'pro', nextLabel: 'Upgrade to Pro ($49/mo)' },
+    pro: { label: 'Pro', next: 'team_basic', nextLabel: 'Upgrade to Team ($149/mo)' },
+    team_basic: { label: 'Team', next: 'team_pro', nextLabel: 'Upgrade to Scale ($299/mo)' },
+    team_pro: { label: 'Scale', next: null, nextLabel: null },
     enterprise: { label: 'Enterprise', next: null, nextLabel: null },
 };
 
@@ -553,7 +553,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     document.getElementById('quota-total-loc-val').textContent = formatLimit(locLimit, ' LOC');
 
                     const nextTier = isTrial ? 'pro' : PLAN_META[planType]?.next;
-                    const nextBtnText = isTrial ? 'Lock in Pro ($69/mo)' : PLAN_META[planType]?.nextLabel;
+                    const nextBtnText = isTrial ? 'Lock in Pro ($49/mo)' : PLAN_META[planType]?.nextLabel;
                     if (nextTier && nextBtnText) {
                         proUpgradeSec.style.display = 'flex';
                         quickUpgradeBtn.setAttribute('data-plan', nextTier);
@@ -671,6 +671,21 @@ document.addEventListener('DOMContentLoaded', () => {
             };
 
             try {
+                if (targetPlan === 'free') {
+                    const freeRes = await fetch('/api/billing/activate-free', {
+                        method: 'POST',
+                        credentials: 'include',
+                    });
+                    if (!freeRes.ok) {
+                        const errData = await freeRes.json().catch(() => ({}));
+                        throw new Error(errData.detail || 'Failed to activate Free plan');
+                    }
+                    await loadDashboard();
+                    showToast('Free plan activated!');
+                    restoreBtn();
+                    return;
+                }
+
                 const res = await fetch('/api/billing/create-order', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },

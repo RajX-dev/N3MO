@@ -105,6 +105,13 @@ def create_order(req: CreateOrderRequest, current_user: dict = Depends(get_curre
     if not tier:
         raise HTTPException(status_code=400, detail=f"Unknown tier: '{req.tier_id}'")
 
+    price_in_cents = tier.get("price_in_cents")
+    if price_in_cents is None or price_in_cents <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Tier '{req.tier_id}' does not require paid checkout.",
+        )
+
     user_id = str(current_user["user_id"])
     key_id = RAZORPAY_KEY_ID
 
@@ -314,6 +321,35 @@ async def razorpay_webhook(request: Request):
 def get_pricing():
     """Public endpoint returning all tier definitions for frontend rendering."""
     return {"tiers": PRICING_TIERS}
+
+
+@app.post("/api/billing/activate-free")
+def activate_free_plan(current_user: dict = Depends(get_current_user_from_token)):
+    """Activate the Free OSS & Starter tier for an authenticated user."""
+    user_id = str(current_user["user_id"])
+    tier = get_tier("free")
+    if not tier:
+        raise HTTPException(status_code=500, detail="Free tier configuration missing.")
+
+    loc_stats = get_user_repo_loc_stats(user_id)
+    per_repo_locs = [r["loc"] for r in loc_stats["per_repo"]]
+    eligible, err_msg = validate_eligibility(
+        "free", loc_stats["total_repos"], per_repo_locs
+    )
+    if not eligible:
+        raise HTTPException(status_code=400, detail=err_msg)
+
+    sub = update_subscription(
+        owner_id=user_id,
+        owner_type="user",
+        plan_type="free",
+        status="active",
+        expires_at=None,
+        repos_limit=tier["repos_limit"],
+        lines_of_code_limit=tier["max_total_loc"],
+        loc_per_repo_limit=tier["loc_per_repo"],
+    )
+    return {"status": "ok", "subscription": sub}
 
 @app.get("/api/user/dashboard-data")
 def get_dashboard_data(current_user: dict = Depends(get_current_user_from_token)):

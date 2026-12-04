@@ -20,6 +20,7 @@ from n3mo.core.core_engine import (
     post_github_comment
 )
 from n3mo.core.run_indexer import run_indexer_for_path
+from n3mo.pricing import PRICING_TIERS
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s: %(message)s')
 logger = logging.getLogger("n3mo.worker")
@@ -50,23 +51,35 @@ def fetch_pr_details(repo_full_name: str, pr_number: str) -> dict:
         raise ValueError(f"Failed to connect to GitHub API: {e.reason}")
 
 
-def _get_plan_limits(plan_type: str, sub: dict | None = None) -> tuple[int, str]:
-    """Return (max_loc, plan_name) for a given plan type based on subscription data."""
-    if sub and sub.get("pricing_version") == "2":
-        loc_limit = sub.get("loc_per_repo_limit")
-        if loc_limit == -1:
-            loc_limit = 99999999
-        return (loc_limit or 0, f"SaaS {plan_type.capitalize()}")
-    
-    plan_map = {
-        "enterprise": (-1, "SaaS Enterprise"),
-        "team_pro": (500000, "SaaS Team Pro"),
-        "team_basic": (200000, "SaaS Team Basic"),
-        "pro": (100000, "SaaS Pro Plan"),
-        "standard": (30000, "SaaS Standard Plan"),
-        "none": (0, "SaaS None"),
+def _get_plan_quotas(plan_type: str, sub: dict | None = None) -> dict:
+    """Return effective repo and LOC quotas for *plan_type* using subscription values or PRICING_TIERS."""
+    tier = PRICING_TIERS.get(plan_type)
+    plan_name = f"SaaS {tier['name']}" if tier else f"SaaS {plan_type.capitalize()}"
+
+    per_repo_loc = sub.get("loc_per_repo_limit") if sub else None
+    if per_repo_loc is None and tier:
+        per_repo_loc = tier["loc_per_repo"]
+
+    total_loc = sub.get("lines_of_code_limit") if sub else None
+    if total_loc is None and tier:
+        total_loc = tier["max_total_loc"]
+
+    repos_limit = sub.get("repos_limit") if sub else None
+    if repos_limit is None and tier:
+        repos_limit = tier["repos_limit"]
+
+    return {
+        "plan_name": plan_name,
+        "per_repo_loc": 0 if per_repo_loc is None else int(per_repo_loc),
+        "total_loc": 0 if total_loc is None else int(total_loc),
+        "repos_limit": 0 if repos_limit is None else int(repos_limit),
     }
-    return plan_map.get(plan_type, (0, "SaaS None"))
+
+
+def _get_plan_limits(plan_type: str, sub: dict | None = None) -> tuple[int, str]:
+    """Return (max_loc_per_repo, plan_name) for a given plan type based on subscription data."""
+    quotas = _get_plan_quotas(plan_type, sub)
+    return (quotas["per_repo_loc"], quotas["plan_name"])
 
 
 def main():
@@ -111,7 +124,9 @@ def main():
         
         base_sha = pr_details.get("base", {}).get("sha")
         head_sha = pr_details.get("head", {}).get("sha")
-        clone_url = pr_details.get("base", {}).get("repo", {}).get("clone_url")
+        base_repo = pr_details.get("base", {}).get("repo", {})
+        clone_url = base_repo.get("clone_url")
+        is_public_repo = base_repo.get("private") is False
         
         if not base_sha or not head_sha or not clone_url:
             raise ValueError("Could not retrieve SHA or clone URL from PR details")
@@ -156,15 +171,27 @@ def main():
         # 4. Subscription & plan check (BEFORE expensive LOC calculation)
         max_loc = 0  # Default (deny if unknown)
         plan_name = "SaaS None"
-        
-        if user_id:
+        repos_limit = 0
+        total_loc_limit = 0
+
+        if is_public_repo:
+            max_loc = -1
+            plan_name = "SaaS Free (Public OSS)"
+            repos_limit = -1
+            total_loc_limit = -1
+            logger.info(f"Public repository detected ({target_repo}) — free OSS tier active.")
+        elif user_id:
             from n3mo.saas_db import get_subscription
             sub = get_subscription(user_id, "user")
             sub_status = sub.get("status", "unknown")
             plan_type = str(sub.get("plan_type") or "none")
 
             if sub_status in ("active", "trialing"):
-                max_loc, plan_name = _get_plan_limits(plan_type, sub)
+                quotas = _get_plan_quotas(plan_type, sub)
+                max_loc = quotas["per_repo_loc"]
+                plan_name = quotas["plan_name"]
+                repos_limit = quotas["repos_limit"]
+                total_loc_limit = quotas["total_loc"]
             else:
                 max_loc = 0
                 logger.warning(f"Subscription {sub_status} for user {user_id} (plan: {plan_type})")
@@ -173,7 +200,7 @@ def main():
                     f"Your **{plan_type.capitalize()}** plan has expired. "
                     f"N3MO cannot run PR impact analysis without an active subscription.\n\n"
                     f"To re-enable PR checks:\n"
-                    f"1. **Renew your plan** on the [N3MO dashboard](https://n3mo.shop)\n"
+                    f"1. **Renew or switch to the Free plan** on the [N3MO dashboard](https://n3mo.shop)\n"
                     f"2. Or configure a **Self-Hosted N3MO** instance on your own infrastructure\n\n"
                     f"*If you've already renewed, it may take a few minutes to sync.*"
                 )
@@ -211,17 +238,35 @@ def main():
             logger.info("✅ Exited early due to LOC limit.")
             sys.exit(0)
         
-        # Re-check subscription after LOC calculation to prevent race conditions during long calculations
-        if user_id:
-            from n3mo.saas_db import get_subscription
+        # Re-check subscription after LOC calculation and track repo / total LOC quotas
+        if user_id and not is_public_repo:
+            from n3mo.saas_db import get_subscription, check_and_track_repo
             sub = get_subscription(user_id, "user")
             if not sub or sub.get("status") not in ("active", "trialing"):
                 logger.warning(f"Subscription became inactive during processing for user {user_id}")
                 sys.exit(0)
+
+            allowed, limit_reason = check_and_track_repo(
+                user_id=user_id,
+                repo_full_name=target_repo,
+                repos_limit=repos_limit,
+                loc_count=total_lines,
+                total_loc_limit=total_loc_limit,
+            )
+            if not allowed:
+                logger.warning(f"Plan quota exceeded for user {user_id} on {target_repo}: {limit_reason}")
+                quota_msg = (
+                    f"### ⚠️ N3MO Plan Limit Reached ({plan_name})\n\n"
+                    f"{limit_reason}\n\n"
+                    f"To analyze this repository, please upgrade your plan on the [N3MO dashboard](https://n3mo.shop)."
+                )
+                post_github_comment(target_repo, int(pr_number), quota_msg, installation_id)
+                logger.info("✅ Exited early due to repository/total-LOC quota.")
+                sys.exit(0)
         
         # 7. Index base commit and get impacts
         logger.info("Indexing base commit...")
-        run_indexer_for_path(repo_dir)
+        run_indexer_for_path(repo_dir, clear_other_projects=False)
         
         project_id = get_project_id(repo_dir)
         if not project_id:
@@ -237,7 +282,7 @@ def main():
         checkout_repo(clone_url, target_repo, head_sha)
         
         logger.info("Indexing head commit...")
-        run_indexer_for_path(repo_dir)
+        run_indexer_for_path(repo_dir, clear_other_projects=False)
         
         head_impacts = get_impact_for_changed_files(project_id, changed_files)
         

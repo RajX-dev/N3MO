@@ -9,6 +9,7 @@ import logging
 import secrets
 import datetime
 from n3mo.core.database import get_connection, release_connection
+from n3mo.pricing import PRICING_TIERS
 from cryptography.fernet import Fernet
 import os
 import re
@@ -127,6 +128,20 @@ def _get_admin_github_ids() -> set[int]:
     }
 
 
+def _apply_tier_limit_defaults(sub: dict) -> dict:
+    """Fill any missing quota limits on *sub* from PRICING_TIERS."""
+    plan_type = sub.get("plan_type")
+    tier = PRICING_TIERS.get(plan_type) if isinstance(plan_type, str) else None
+    if tier:
+        if sub.get("repos_limit") is None:
+            sub["repos_limit"] = tier["repos_limit"]
+        if sub.get("lines_of_code_limit") is None:
+            sub["lines_of_code_limit"] = tier["max_total_loc"]
+        if sub.get("loc_per_repo_limit") is None:
+            sub["loc_per_repo_limit"] = tier["loc_per_repo"]
+    return sub
+
+
 def get_subscription(owner_id: str, owner_type: str) -> dict:
     if not owner_id or not isinstance(owner_id, str) or len(owner_id) > 36:
         raise ValueError("Invalid owner_id")
@@ -181,12 +196,16 @@ def get_subscription(owner_id: str, owner_type: str) -> dict:
                 cur.execute("SELECT github_id FROM users WHERE id = %s", (owner_id,))
                 user_row = cur.fetchone()
                 if user_row and user_row[0] in admin_github_ids:
-                    return {"plan_type": "enterprise", "status": "active", "expires_at": None}
+                    return _apply_tier_limit_defaults(
+                        {"plan_type": "enterprise", "status": "active", "expires_at": None}
+                    )
                     
             if row:
                 github_id = row[4]
                 if owner_type == "user" and github_id in admin_github_ids:
-                    return {"plan_type": "enterprise", "status": "active", "expires_at": None}
+                    return _apply_tier_limit_defaults(
+                        {"plan_type": "enterprise", "status": "active", "expires_at": None}
+                    )
                 
                 db_status = row[2]
                 expires_at = row[3]
@@ -206,7 +225,7 @@ def get_subscription(owner_id: str, owner_type: str) -> dict:
                 
                 conn.commit()
                     
-                return {
+                return _apply_tier_limit_defaults({
                     "id": row[0],
                     "plan_type": row[1],
                     "status": db_status,
@@ -219,7 +238,7 @@ def get_subscription(owner_id: str, owner_type: str) -> dict:
                     "razorpay_order_id": row[10],
                     "upgrade_bonus_days": row[11] or 0,
                     "pricing_version": row[12],
-                }
+                })
                 
             return _default
     except Exception as e:
@@ -514,6 +533,8 @@ def update_repo_loc(user_id: str, repo_full_name: str, loc_count: int) -> None:
     """Upsert the *last_known_loc* for a tracked repository."""
     if not user_id or not isinstance(user_id, str) or len(user_id) > 36:
         raise ValueError("Invalid user_id")
+    if not repo_full_name or not isinstance(repo_full_name, str):
+        raise ValueError("Invalid repo_full_name")
     if loc_count < 0:
         raise ValueError("LOC count cannot be negative")
 
@@ -522,15 +543,167 @@ def update_repo_loc(user_id: str, repo_full_name: str, loc_count: int) -> None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                UPDATE saas_repo_tracking
-                SET last_known_loc = %s
-                WHERE user_owner_id = %s AND repo_full_name = %s
+                INSERT INTO saas_repo_tracking (user_owner_id, repo_full_name, last_known_loc)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (user_owner_id, repo_full_name)
+                DO UPDATE SET last_known_loc = EXCLUDED.last_known_loc
                 """,
-                (loc_count, user_id, repo_full_name)
+                (user_id, repo_full_name, loc_count)
             )
             conn.commit()
     except Exception as e:
         logger.error(f"Failed to update repo LOC for {repo_full_name}: {e}")
+        conn.rollback()
+    finally:
+        release_connection(conn)
+
+
+def check_and_track_repo(
+    user_id: str,
+    repo_full_name: str,
+    repos_limit: int | None,
+    loc_count: int | None = None,
+    total_loc_limit: int | None = None,
+) -> tuple[bool, str]:
+    """Verify repo and total-LOC quotas, then track/update *repo_full_name*."""
+    if not user_id or not isinstance(user_id, str) or len(user_id) > 36:
+        raise ValueError("Invalid user_id")
+    if not repo_full_name or not isinstance(repo_full_name, str):
+        raise ValueError("Invalid repo_full_name")
+    if loc_count is not None and loc_count < 0:
+        raise ValueError("LOC count cannot be negative")
+
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            # Lock the user's subscription row to serialize concurrent repo registrations
+            cur.execute(
+                "SELECT id FROM subscriptions WHERE user_owner_id = %s FOR UPDATE",
+                (user_id,),
+            )
+            cur.execute(
+                """
+                SELECT repo_full_name, last_known_loc
+                FROM saas_repo_tracking
+                WHERE user_owner_id = %s
+                """,
+                (user_id,),
+            )
+            tracked = {row[0]: int(row[1] or 0) for row in cur.fetchall()}
+
+            is_new_repo = repo_full_name not in tracked
+            if is_new_repo and repos_limit is not None and repos_limit >= 0:
+                if len(tracked) >= repos_limit:
+                    return (
+                        False,
+                        f"Your plan allows up to {repos_limit} tracked "
+                        f"{'repository' if repos_limit == 1 else 'repositories'}, "
+                        f"and you already have {len(tracked)} tracked.",
+                    )
+
+            if loc_count is not None and total_loc_limit is not None and total_loc_limit >= 0:
+                other_loc = sum(loc for name, loc in tracked.items() if name != repo_full_name)
+                projected_total = other_loc + loc_count
+                if projected_total > total_loc_limit:
+                    return (
+                        False,
+                        f"Tracking '{repo_full_name}' ({loc_count:,} LOC) would bring your "
+                        f"total tracked codebase to {projected_total:,} lines of code, "
+                        f"exceeding your plan cap of {total_loc_limit:,} LOC.",
+                    )
+
+            if loc_count is not None:
+                cur.execute(
+                    """
+                    INSERT INTO saas_repo_tracking (user_owner_id, repo_full_name, last_known_loc)
+                    VALUES (%s, %s, %s)
+                    ON CONFLICT (user_owner_id, repo_full_name)
+                    DO UPDATE SET last_known_loc = EXCLUDED.last_known_loc
+                    """,
+                    (user_id, repo_full_name, loc_count),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO saas_repo_tracking (user_owner_id, repo_full_name, last_known_loc)
+                    VALUES (%s, %s, 0)
+                    ON CONFLICT (user_owner_id, repo_full_name) DO NOTHING
+                    """,
+                    (user_id, repo_full_name),
+                )
+            conn.commit()
+            return True, ""
+    except Exception as e:
+        logger.error(f"Failed to check/track repo {repo_full_name} for user {user_id}: {e}")
+        conn.rollback()
+        return True, ""
+    finally:
+        release_connection(conn)
+
+
+def get_org_owner_user(org_github_id: int | None = None, org_name: str | None = None) -> dict:
+    """Resolve the N3MO owner user for a GitHub organization, if linked."""
+    if not org_github_id and not org_name:
+        return {}
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            if org_github_id is not None:
+                cur.execute(
+                    """
+                    SELECT u.id, u.github_id, u.username, u.email, u.avatar_url, u.webhook_secret
+                    FROM organizations o
+                    JOIN users u ON o.owner_user_id = u.id
+                    WHERE o.github_id = %s
+                    """,
+                    (org_github_id,),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT u.id, u.github_id, u.username, u.email, u.avatar_url, u.webhook_secret
+                    FROM organizations o
+                    JOIN users u ON o.owner_user_id = u.id
+                    WHERE o.name = %s
+                    """,
+                    (org_name,),
+                )
+            row = cur.fetchone()
+            if row:
+                return {
+                    "id": row[0],
+                    "github_id": row[1],
+                    "username": row[2],
+                    "email": row[3],
+                    "avatar_url": row[4],
+                    "webhook_secret": row[5] if row[5] else "",
+                }
+            return {}
+    except Exception as e:
+        logger.error(f"Failed to resolve org owner user: {e}")
+        return {}
+    finally:
+        release_connection(conn)
+
+
+def link_org_owner_if_unset(org_github_id: int, org_name: str, user_id: str) -> None:
+    """Associate a GitHub organization with *user_id* if no owner is currently set."""
+    conn = get_connection()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO organizations (github_id, name, owner_user_id)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (github_id)
+                DO UPDATE SET name = EXCLUDED.name,
+                              owner_user_id = COALESCE(organizations.owner_user_id, EXCLUDED.owner_user_id)
+                """,
+                (org_github_id, org_name, user_id),
+            )
+            conn.commit()
+    except Exception as e:
+        logger.error(f"Failed to link org {org_name} to user {user_id}: {e}")
         conn.rollback()
     finally:
         release_connection(conn)

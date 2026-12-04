@@ -86,3 +86,78 @@ def test_webhook_ignores_other_events():
         )
         assert resp.status_code == 200
         assert "ignored" in resp.json().get("message")
+
+
+def test_webhook_ping_tracks_repository():
+    secret = "user_secret_123"
+    payload = {
+        "zen": "Design for failure.",
+        "repository": {
+            "full_name": "alice/my-app",
+            "owner": {"id": 42, "login": "alice", "type": "User"},
+        },
+    }
+    payload_bytes = json.dumps(payload).encode()
+    sig = hmac.new(secret.encode(), payload_bytes, hashlib.sha256).hexdigest()
+
+    with patch.dict(os.environ, {"N3MO_SAAS_MODE": "true"}), \
+         patch("n3mo.api.webhook_handler.get_user_by_github_id", return_value={"id": "user-uuid-1", "webhook_secret": secret}), \
+         patch("n3mo.api.webhook_handler.get_subscription", return_value={"status": "trialing", "repos_limit": 3}), \
+         patch("n3mo.api.webhook_handler.check_and_track_repo", return_value=(True, "")) as mock_track:
+        resp = client.post(
+            "/webhook",
+            content=payload_bytes,
+            headers={
+                "X-GitHub-Event": "ping",
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": f"sha256={sig}",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.json().get("status") == "ok"
+    mock_track.assert_called_once_with(
+        user_id="user-uuid-1",
+        repo_full_name="alice/my-app",
+        repos_limit=3,
+    )
+
+
+def test_webhook_org_repo_resolves_owner_and_tracks():
+    secret = "org_owner_secret"
+    payload = {
+        "action": "opened",
+        "number": 5,
+        "repository": {
+            "full_name": "acme-org/backend",
+            "owner": {"id": 9001, "login": "acme-org", "type": "Organization"},
+        },
+        "sender": {"id": 77, "login": "contributor"},
+    }
+    payload_bytes = json.dumps(payload).encode()
+    sig = hmac.new(secret.encode(), payload_bytes, hashlib.sha256).hexdigest()
+
+    with patch.dict(os.environ, {"N3MO_SAAS_MODE": "true", "GITHUB_PAT": "mock_pat"}), \
+         patch("n3mo.api.webhook_handler.get_org_owner_user", return_value={"id": "owner-uuid", "webhook_secret": secret}), \
+         patch("n3mo.api.webhook_handler.get_subscription", return_value={"status": "active", "repos_limit": 5}), \
+         patch("n3mo.api.webhook_handler.check_and_track_repo", return_value=(True, "")) as mock_track, \
+         patch("urllib.request.urlopen") as mock_urlopen:
+        mock_urlopen.return_value.__enter__.return_value = MagicMock()
+        resp = client.post(
+            "/webhook",
+            content=payload_bytes,
+            headers={
+                "X-GitHub-Event": "pull_request",
+                "Content-Type": "application/json",
+                "X-Hub-Signature-256": f"sha256={sig}",
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.json().get("status") == "accepted"
+    mock_track.assert_called_once_with(
+        user_id="owner-uuid",
+        repo_full_name="acme-org/backend",
+        repos_limit=5,
+    )
+    mock_urlopen.assert_called_once()

@@ -344,17 +344,34 @@ document.head.appendChild(o)}initApollo();</script>
 
                     <div class="dash-pricing-grid">
 
+                        <!-- FREE -->
+                        <div class="price-card" data-tier="free">
+                            <div class="price-header">
+                                <h3>Free</h3>
+                                <div class="price-amount">$0<span>/mo</span></div>
+                                <p>Open source &amp; starter</p>
+                                <p class="price-note">Unlimited public repos</p>
+                            </div>
+                            <ul class="price-features">
+                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> public repos</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>1 private repo</strong> (150K LOC)</span></li>
+                                <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
+                                <li><i class="fa-solid fa-check"></i> Built-in MCP Server</li>
+                            </ul>
+                            <button class="btn btn-outline btn-full upgrade-btn" data-plan="free">Select Free</button>
+                        </div>
+
                         <!-- STANDARD -->
                         <div class="price-card" data-tier="standard">
                             <div class="price-header">
                                 <h3>Standard</h3>
-                                <div class="price-amount">$19<span>/mo</span></div>
-                                <p>Solo devs &amp; side projects</p>
-                                <p class="price-note">30,000 max total LOC</p>
+                                <div class="price-amount">$15<span>/mo</span></div>
+                                <p>Solo devs &amp; indie builders</p>
+                                <p class="price-note">900,000 max total LOC</p>
                             </div>
                             <ul class="price-features">
-                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>1 repo</strong></span></li>
-                                <li><i class="fa-solid fa-check"></i> <span><strong>30,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 private repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>300,000</strong> LOC per repo</span></li>
                                 <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
                                 <li><i class="fa-solid fa-check"></i> Built-in MCP Server</li>
                             </ul>
@@ -366,66 +383,66 @@ document.head.appendChild(o)}initApollo();</script>
                             <div class="featured-badge"><i class="fa-solid fa-star"></i> Popular</div>
                             <div class="price-header">
                                 <h3>Pro</h3>
-                                <div class="price-amount">$69<span>/mo</span></div>
+                                <div class="price-amount">$49<span>/mo</span></div>
                                 <p>Small engineering teams</p>
-                                <p class="price-note">300,000 max total LOC</p>
+                                <p class="price-note">5,000,000 max total LOC</p>
                             </div>
                             <ul class="price-features">
-                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 repos</strong></span></li>
-                                <li><i class="fa-solid fa-check"></i> <span><strong>100,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>10 private repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
                                 <li><i class="fa-solid fa-check"></i> Multi-repo dashboard</li>
                                 <li><i class="fa-solid fa-check"></i> Priority indexing queue</li>
                             </ul>
                             <button class="btn btn-primary btn-full upgrade-btn" data-plan="pro">Select Pro</button>
                         </div>
 
-                        <!-- TEAM BASIC -->
+                        <!-- TEAM -->
                         <div class="price-card featured-team" data-tier="team_basic">
                             <div class="featured-badge"><i class="fa-solid fa-users"></i> Teams</div>
                             <div class="price-header">
-                                <h3>Team Basic</h3>
-                                <div class="price-amount">$199<span>/mo</span></div>
+                                <h3>Team</h3>
+                                <div class="price-amount">$149<span>/mo</span></div>
                                 <p>Growing product teams</p>
-                                <p class="price-note">1,000,000 max total LOC</p>
+                                <p class="price-note">Unlimited developer seats</p>
                             </div>
                             <ul class="price-features">
-                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>5 repos</strong></span></li>
-                                <li><i class="fa-solid fa-check"></i> <span><strong>200,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>25 private repos</strong></span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>1,000,000</strong> LOC per repo</span></li>
                                 <li><i class="fa-solid fa-check"></i> Monorepo &amp; Org support</li>
                                 <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
                             </ul>
                             <button class="btn btn-primary btn-full upgrade-btn" data-plan="team_basic"
-                                style="background: var(--accent-indigo); color: #fff;">Select Team Basic</button>
+                                style="background: var(--accent-indigo); color: #fff;">Select Team</button>
                         </div>
 
-                        <!-- TEAM PRO -->
+                        <!-- SCALE -->
                         <div class="price-card" data-tier="team_pro">
                             <div class="price-header">
-                                <h3>Team Pro</h3>
-                                <div class="price-amount">$399<span>/mo</span></div>
-                                <p>Advanced org engineering</p>
-                                <p class="price-note">3,500,000 max total LOC</p>
+                                <h3>Scale</h3>
+                                <div class="price-amount">$299<span>/mo</span></div>
+                                <p>High-velocity orgs</p>
+                                <p class="price-note">Unlimited private repos &amp; seats</p>
                             </div>
                             <ul class="price-features">
-                                <li><i class="fa-solid fa-check"></i> <span>Up to <strong>7 repos</strong></span></li>
-                                <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> private repos</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>2,000,000</strong> LOC per repo</span></li>
                                 <li><i class="fa-solid fa-check"></i> Custom webhooks &amp; RBAC</li>
                                 <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
                             </ul>
-                            <button class="btn btn-outline btn-full upgrade-btn" data-plan="team_pro">Select Team Pro</button>
+                            <button class="btn btn-outline btn-full upgrade-btn" data-plan="team_pro">Select Scale</button>
                         </div>
 
                         <!-- ENTERPRISE -->
                         <div class="price-card" data-tier="enterprise">
                             <div class="price-header">
-                                <h3>Enterprise</h3>
+                                <h3>Enterprise &amp; OEM</h3>
                                 <div class="price-amount price-custom">Custom</div>
-                                <p>Large organizations</p>
-                                <p class="price-note">Dedicated SLA &amp; deployment</p>
+                                <p>Large orgs &amp; OEM embedding</p>
+                                <p class="price-note">Dedicated SLA &amp; commercial license</p>
                             </div>
                             <ul class="price-features">
-                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> repos</span></li>
-                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> LOC</span></li>
+                                <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> repos &amp; LOC</span></li>
+                                <li><i class="fa-solid fa-check"></i> Commercial / OEM License</li>
                                 <li><i class="fa-solid fa-check"></i> Self-hosted &amp; Offline JWT</li>
                                 <li><i class="fa-solid fa-check"></i> SSO/SAML &amp; Audit logs</li>
                             </ul>

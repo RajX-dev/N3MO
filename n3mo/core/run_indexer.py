@@ -5,6 +5,7 @@
 # You may obtain a copy of the License at
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
+import io
 import os
 import logging
 import threading
@@ -221,7 +222,6 @@ def parse_single_file(file_path):
 
 def start_docker_services():
     import subprocess
-    import os
     
     logger.info("🐳 Checking Docker services...")
     package_dir = os.path.dirname(os.path.abspath(__file__))
@@ -335,7 +335,7 @@ def calculate_sha256(file_path):
         return ""
 
 
-def run_indexer_for_path(target_dir):
+def run_indexer_for_path(target_dir, clear_other_projects: bool = True):
     setup_logging(target_dir)
 
     # Configure Windows Console / UTF-8
@@ -350,7 +350,7 @@ def run_indexer_for_path(target_dir):
         except Exception:
             pass
 
-    if sys.stdout.encoding != 'utf-8':
+    if isinstance(sys.stdout, io.TextIOWrapper) and sys.stdout.encoding != 'utf-8':
         try:
             sys.stdout.reconfigure(encoding='utf-8')
         except Exception:
@@ -395,8 +395,9 @@ def run_indexer_for_path(target_dir):
                 logger.error(f"❌ Aborting indexing due to database connection error: {e}")
                 return False, f"Database connection error: {e}"
 
-        # Clear previous residues from OTHER repositories
-        clear_all_data(exclude_url=target_dir)
+        # Clear previous residues from OTHER repositories (local single-project mode only)
+        if clear_other_projects:
+            clear_all_data(exclude_url=target_dir)
 
         # Setup Project
         project_name = os.path.basename(target_dir)

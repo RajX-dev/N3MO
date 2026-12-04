@@ -464,25 +464,42 @@ $ n3mo mcp install</code></pre>
             <p class="section-subtitle">Priced by repositories, not seats. Your whole team ships with one license.</p>
 
             <div class="pricing-callout">
-                <h3>No seat-based pricing. Ever.</h3>
-                <p>N3MO prices by repositories, not users &mdash; your entire engineering team collaborates without buying additional licenses. Start free with local MCP; upgrade when you need automated PR checks.</p>
+                <h3>Free for open source. No seat-based pricing. Ever.</h3>
+                <p>Public GitHub repositories are free forever. On private repos, N3MO prices by repositories, not users &mdash; your entire engineering team collaborates under one flat plan.</p>
             </div>
 
             <div class="pricing-grid">
 
                 <div class="price-card reveal-fade">
                     <div class="price-header">
-                        <h3>Standard</h3>
-                        <div class="price-amount">$19<span>/mo</span></div>
-                        <p>Solo devs &amp; small projects</p>
-                        <p class="price-note">Ideal for 1 focused microservice</p>
+                        <h3>Free</h3>
+                        <div class="price-amount">$0<span>/mo</span></div>
+                        <p>Open source &amp; starter</p>
+                        <p class="price-note">Free public repos forever</p>
                     </div>
                     <ul class="price-features">
-                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>1 repo</strong></span></li>
-                        <li><i class="fa-solid fa-check"></i> <span><strong>30,000</strong> LOC per repo</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> public repos</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>1 private repo</strong> (up to 150K LOC)</span></li>
+                        <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
+                        <li><i class="fa-solid fa-check"></i> Built-in MCP Server for AI Agents</li>
+                        <li><i class="fa-solid fa-check"></i> Community support</li>
+                    </ul>
+                    <button onclick="handleCheckout('free')" class="btn btn-outline btn-full">Start Free</button>
+                </div>
+
+                <div class="price-card reveal-fade">
+                    <div class="price-header">
+                        <h3>Standard</h3>
+                        <div class="price-amount">$15<span>/mo</span></div>
+                        <p>Solo devs &amp; indie builders</p>
+                        <p class="price-note">Up to 900,000 total LOC</p>
+                    </div>
+                    <ul class="price-features">
+                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> public repos</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 private repos</strong></span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>300,000</strong> LOC per repo</span></li>
                         <li><i class="fa-solid fa-check"></i> Real-time PR Impact Analysis</li>
                         <li><i class="fa-solid fa-check"></i> Interactive Dependency Graph</li>
-                        <li><i class="fa-solid fa-check"></i> Community support</li>
                     </ul>
                     <button onclick="handleCheckout('standard')" class="btn btn-outline btn-full">Buy Standard</button>
                 </div>
@@ -491,15 +508,15 @@ $ n3mo mcp install</code></pre>
                     <div class="featured-badge"><i class="fa-solid fa-star"></i> Popular</div>
                     <div class="price-header">
                         <h3>Pro</h3>
-                        <div class="price-amount">$69<span>/mo</span></div>
-                        <p>Small teams (2&ndash;5 devs)</p>
-                        <p class="price-note">Covers most mid-size production apps</p>
+                        <div class="price-amount">$49<span>/mo</span></div>
+                        <p>Small teams (unlimited seats)</p>
+                        <p class="price-note">Up to 5,000,000 total LOC</p>
                     </div>
                     <ul class="price-features">
-                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>3 repos</strong></span></li>
-                        <li><i class="fa-solid fa-check"></i> <span><strong>100,000</strong> LOC per repo</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>10 private repos</strong></span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
                         <li><i class="fa-solid fa-check"></i> Everything in Standard</li>
-                        <li><i class="fa-solid fa-check"></i> Multi-repo dashboard</li>
+                        <li><i class="fa-solid fa-check"></i> Multi-repo dashboard &amp; priority queue</li>
                         <li><i class="fa-solid fa-check"></i> Email &amp; community support</li>
                     </ul>
                     <button onclick="handleCheckout('pro')" class="btn btn-primary btn-full">Buy Pro</button>
@@ -507,48 +524,48 @@ $ n3mo mcp install</code></pre>
 
                 <div class="price-card reveal-fade reveal-delay-1">
                     <div class="price-header">
-                        <h3>Team Basic</h3>
-                        <div class="price-amount">$199<span>/mo</span></div>
-                        <p>Growing teams (6&ndash;20 devs)</p>
-                        <p class="price-note">Full-stack teams and monorepos</p>
+                        <h3>Team</h3>
+                        <div class="price-amount">$149<span>/mo</span></div>
+                        <p>Growing engineering orgs</p>
+                        <p class="price-note">Unlimited developer seats</p>
                     </div>
                     <ul class="price-features">
-                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>5 repos</strong></span></li>
-                        <li><i class="fa-solid fa-check"></i> <span><strong>200,000</strong> LOC per repo</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>25 private repos</strong></span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>1,000,000</strong> LOC per repo</span></li>
                         <li><i class="fa-solid fa-check"></i> Everything in Pro</li>
-                        <li><i class="fa-solid fa-check"></i> Slack notifications &amp; RBAC</li>
+                        <li><i class="fa-solid fa-check"></i> Monorepo &amp; Org support</li>
                         <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
                     </ul>
-                    <button onclick="handleCheckout('team_basic')" class="btn btn-outline btn-full">Buy Team Basic</button>
+                    <button onclick="handleCheckout('team_basic')" class="btn btn-outline btn-full">Buy Team</button>
                 </div>
 
                 <div class="price-card reveal-fade reveal-delay-2">
                     <div class="price-header">
-                        <h3>Team Pro</h3>
-                        <div class="price-amount">$399<span>/mo</span></div>
-                        <p>Advanced engineering teams</p>
-                        <p class="price-note">Large-scale repos and monorepos</p>
+                        <h3>Scale</h3>
+                        <div class="price-amount">$299<span>/mo</span></div>
+                        <p>High-velocity orgs</p>
+                        <p class="price-note">Unlimited private repos &amp; seats</p>
                     </div>
                     <ul class="price-features">
-                        <li><i class="fa-solid fa-check"></i> <span>Up to <strong>7 repos</strong></span></li>
-                        <li><i class="fa-solid fa-check"></i> <span><strong>500,000</strong> LOC per repo</span></li>
-                        <li><i class="fa-solid fa-check"></i> Everything in Team Basic</li>
-                        <li><i class="fa-solid fa-check"></i> Custom webhooks</li>
-                        <li><i class="fa-solid fa-check"></i> Advanced Org RBAC</li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> private repos</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>2,000,000</strong> LOC per repo</span></li>
+                        <li><i class="fa-solid fa-check"></i> Everything in Team</li>
+                        <li><i class="fa-solid fa-check"></i> Custom webhooks &amp; Org RBAC</li>
+                        <li><i class="fa-solid fa-check"></i> Priority SLA support</li>
                     </ul>
-                    <button onclick="handleCheckout('team_pro')" class="btn btn-outline btn-full">Buy Team Pro</button>
+                    <button onclick="handleCheckout('team_pro')" class="btn btn-outline btn-full">Buy Scale</button>
                 </div>
 
                 <div class="price-card reveal-fade reveal-delay-3">
                     <div class="price-header">
-                        <h3>Enterprise</h3>
+                        <h3>Enterprise &amp; OEM</h3>
                         <div class="price-amount price-custom">Custom</div>
-                        <p>Large orgs (20+ devs)</p>
-                        <p class="price-note">Dedicated support &amp; custom SLA</p>
+                        <p>Air-gapped orgs &amp; OEM embedding</p>
+                        <p class="price-note">Commercial license &amp; custom SLA</p>
                     </div>
                     <ul class="price-features">
-                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> repos</span></li>
-                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> LOC</span></li>
+                        <li><i class="fa-solid fa-check"></i> <span><strong>Unlimited</strong> repos &amp; LOC</span></li>
+                        <li><i class="fa-solid fa-check"></i> Commercial / OEM License included</li>
                         <li><i class="fa-solid fa-check"></i> Self-hosted &amp; Offline JWT</li>
                         <li><i class="fa-solid fa-check"></i> SSO/SAML &amp; Audit logs</li>
                         <li><i class="fa-solid fa-check"></i> Dedicated Success Engineer</li>

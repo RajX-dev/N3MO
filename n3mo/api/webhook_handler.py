@@ -17,7 +17,14 @@ import datetime as _dt
 import jwt
 from fastapi import APIRouter, FastAPI, Request, Header, HTTPException, BackgroundTasks
 
-from n3mo.saas_db import get_user_by_username, get_subscription
+from n3mo.saas_db import (
+    get_user_by_username,
+    get_user_by_github_id,
+    get_org_owner_user,
+    link_org_owner_if_unset,
+    get_subscription,
+    check_and_track_repo,
+)
 
 
 logger = logging.getLogger("n3mo.api")
@@ -105,23 +112,47 @@ async def github_webhook(
     # Determine which secret to use for HMAC verification
     secret_to_use = GITHUB_WEBHOOK_SECRET
     user_db = None
-    
-    # Safely extract repository owner
+    pending_org_link: tuple[int, str] | None = None
+
+    # Safely extract repository and owner details
     repository = payload.get("repository")
+    target_repo = repository.get("full_name") if isinstance(repository, dict) else None
+    repo_owner_name = None
+    repo_owner_id = None
+    repo_owner_type = None
     if isinstance(repository, dict):
         owner = repository.get("owner")
         if isinstance(owner, dict):
             repo_owner_name = owner.get("login")
-        else:
-            repo_owner_name = None
-    else:
-        repo_owner_name = None
+            repo_owner_id = owner.get("id")
+            repo_owner_type = owner.get("type")
 
-    if repo_owner_name:
+    if repo_owner_name or repo_owner_id:
         try:
-            user_db = get_user_by_username(repo_owner_name)
+            if repo_owner_type == "Organization":
+                user_db = get_org_owner_user(
+                    org_github_id=int(repo_owner_id) if isinstance(repo_owner_id, int) else None,
+                    org_name=repo_owner_name,
+                )
+                if not user_db:
+                    sender = payload.get("sender")
+                    if isinstance(sender, dict):
+                        sender_id = sender.get("id")
+                        sender_login = sender.get("login")
+                        if isinstance(sender_id, int):
+                            user_db = get_user_by_github_id(sender_id)
+                        if not user_db and sender_login:
+                            user_db = get_user_by_username(sender_login)
+                        if user_db and isinstance(repo_owner_id, int) and repo_owner_name:
+                            pending_org_link = (repo_owner_id, repo_owner_name)
+            else:
+                if isinstance(repo_owner_id, int):
+                    user_db = get_user_by_github_id(repo_owner_id)
+                if not user_db and repo_owner_name:
+                    user_db = get_user_by_username(repo_owner_name)
+
             if not user_db:
-                logger.warning(f"Webhook from unregistered user {repo_owner_name}, rejecting.")
+                logger.warning(f"Webhook from unregistered owner {repo_owner_name}, rejecting.")
                 return {"status": "error", "message": "User is not registered on N3MO SaaS."}
                 
             secret_from_db = user_db.get("webhook_secret")
@@ -145,7 +176,11 @@ async def github_webhook(
     if not hmac.compare_digest(expected, parts[1]):
         raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
+    if pending_org_link and user_db:
+        link_org_owner_if_unset(pending_org_link[0], pending_org_link[1], str(user_db["id"]))
+
     # 2. CHECK EXPIRATION & REVOKE TOKEN (Only if signature is valid)
+    sub: dict = {}
     if user_db:
         try:
             sub = get_subscription(str(user_db.get("id")), "user")
@@ -172,9 +207,28 @@ async def github_webhook(
             raise HTTPException(status_code=500, detail="Internal server error connecting to database.")
 
     # 3. CORE LOGIC
+    if x_github_event == "ping":
+        if user_db and target_repo:
+            allowed, reason = check_and_track_repo(
+                user_id=str(user_db.get("id")),
+                repo_full_name=target_repo,
+                repos_limit=sub.get("repos_limit"),
+            )
+            if not allowed:
+                return {"status": "error", "message": reason}
+            return {"status": "ok", "message": f"Webhook verified and repository '{target_repo}' is now tracked."}
+        return {"status": "ok", "message": "Webhook pong."}
+
     if x_github_event == "pull_request":
         action = payload.get("action")
         if action in ["opened", "synchronize"]:
+            if user_db and target_repo:
+                # Register repository immediately if within repo count quota (LOC updated by worker)
+                check_and_track_repo(
+                    user_id=str(user_db.get("id")),
+                    repo_full_name=target_repo,
+                    repos_limit=sub.get("repos_limit"),
+                )
             # Run the checkout and analysis in a background task to respond instantly
             # In SaaS/Vercel mode, we trigger the Core Engine via GitHub Actions
             github_pat = os.getenv("GITHUB_PAT")

@@ -314,7 +314,14 @@ def test_get_subscription_auto_expires_overdue_trial(mock_get_conn, mock_release
 def test_worker_recheck_allows_active_trial():
     import n3mo.worker as worker
 
-    fake_sub = {"status": "trialing", "plan_type": "pro", "pricing_version": "2", "loc_per_repo_limit": 100000}
+    fake_sub = {
+        "status": "trialing",
+        "plan_type": "pro",
+        "pricing_version": "2",
+        "loc_per_repo_limit": 100000,
+        "lines_of_code_limit": 300000,
+        "repos_limit": 3,
+    }
     with patch.dict(os.environ, {
         "TARGET_REPO": "owner/repo",
         "PR_NUMBER": "12",
@@ -328,8 +335,9 @@ def test_worker_recheck_allows_active_trial():
         patch("n3mo.worker.subprocess.run"), \
         patch("n3mo.worker.get_changed_files", return_value=["app.py"]), \
         patch("n3mo.saas_db.get_subscription", return_value=fake_sub), \
+        patch("n3mo.saas_db.check_and_track_repo", return_value=(True, "")) as mock_track, \
         patch("n3mo.worker.calculate_repo_loc", return_value=500), \
-        patch("n3mo.worker.run_indexer_for_path"), \
+        patch("n3mo.worker.run_indexer_for_path") as mock_indexer, \
         patch("n3mo.worker.get_project_id", return_value="proj-1"), \
         patch("n3mo.worker.get_impact_for_changed_files", return_value={}), \
         patch("n3mo.worker.merge_impacts", return_value={}), \
@@ -337,6 +345,226 @@ def test_worker_recheck_allows_active_trial():
         patch("n3mo.worker.post_github_comment") as mock_comment:
         worker.main()
 
+    mock_track.assert_called_once_with(
+        user_id="11111111-1111-1111-1111-111111111111",
+        repo_full_name="owner/repo",
+        repos_limit=3,
+        loc_count=500,
+        total_loc_limit=300000,
+    )
+    assert mock_indexer.call_count == 2
+    for c in mock_indexer.call_args_list:
+        assert c.kwargs.get("clear_other_projects") is False
     mock_comment.assert_called_once()
+
+
+def test_worker_blocks_when_repo_quota_exceeded():
+    import n3mo.worker as worker
+
+    fake_sub = {
+        "status": "active",
+        "plan_type": "standard",
+        "pricing_version": "2",
+        "loc_per_repo_limit": 30000,
+        "lines_of_code_limit": 30000,
+        "repos_limit": 1,
+    }
+    with patch.dict(os.environ, {
+        "TARGET_REPO": "owner/second-repo",
+        "PR_NUMBER": "7",
+        "USER_ID": "11111111-1111-1111-1111-111111111111",
+    }), \
+        patch("n3mo.worker.fetch_pr_details", return_value={
+            "base": {"sha": "a" * 40, "repo": {"clone_url": "https://github.com/owner/second-repo.git"}},
+            "head": {"sha": "b" * 40},
+        }), \
+        patch("n3mo.worker.checkout_repo", return_value="/tmp/repo"), \
+        patch("n3mo.worker.subprocess.run"), \
+        patch("n3mo.worker.get_changed_files", return_value=["app.py"]), \
+        patch("n3mo.saas_db.get_subscription", return_value=fake_sub), \
+        patch("n3mo.saas_db.check_and_track_repo", return_value=(False, "Your plan allows up to 1 tracked repository.")), \
+        patch("n3mo.worker.calculate_repo_loc", return_value=500), \
+        patch("n3mo.worker.run_indexer_for_path") as mock_indexer, \
+        patch("n3mo.worker.post_github_comment") as mock_comment:
+        with pytest.raises(SystemExit) as exc:
+            worker.main()
+        assert exc.value.code == 0
+
+    mock_indexer.assert_not_called()
+    mock_comment.assert_called_once()
+    assert "Plan Limit Reached" in mock_comment.call_args[0][2]
+
+
+@patch("n3mo.saas_db.release_connection")
+@patch("n3mo.saas_db.get_connection")
+def test_update_repo_loc_upserts(mock_get_conn, mock_release_conn):
+    from n3mo.saas_db import update_repo_loc
+
+    mock_cur = MagicMock()
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_get_conn.return_value = mock_conn
+
+    update_repo_loc("user-1", "owner/repo", 12345)
+
+    sql, params = mock_cur.execute.call_args[0]
+    assert "INSERT INTO saas_repo_tracking" in sql
+    assert "ON CONFLICT (user_owner_id, repo_full_name)" in sql
+    assert "DO UPDATE SET last_known_loc = EXCLUDED.last_known_loc" in sql
+    assert params == ("user-1", "owner/repo", 12345)
+    mock_conn.commit.assert_called_once()
+    mock_release_conn.assert_called_once_with(mock_conn)
+
+
+@patch("n3mo.saas_db.release_connection")
+@patch("n3mo.saas_db.get_connection")
+def test_check_and_track_repo_enforces_limits(mock_get_conn, mock_release_conn):
+    from n3mo.saas_db import check_and_track_repo
+
+    mock_cur = MagicMock()
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_get_conn.return_value = mock_conn
+
+    # Already tracking 1 repo with 10,000 LOC; adding a 2nd with repos_limit=1 must fail
+    mock_cur.fetchall.return_value = [("owner/repo-a", 10000)]
+    allowed, reason = check_and_track_repo(
+        user_id="user-1",
+        repo_full_name="owner/repo-b",
+        repos_limit=1,
+        loc_count=5000,
+        total_loc_limit=30000,
+    )
+    assert allowed is False
+    assert "1 tracked repository" in reason
+
+    # Updating existing repo within total_loc_limit succeeds
+    mock_cur.reset_mock()
+    mock_cur.fetchall.return_value = [("owner/repo-a", 10000)]
+    allowed2, reason2 = check_and_track_repo(
+        user_id="user-1",
+        repo_full_name="owner/repo-a",
+        repos_limit=1,
+        loc_count=15000,
+        total_loc_limit=30000,
+    )
+    assert allowed2 is True
+    assert reason2 == ""
+    last_sql, last_params = mock_cur.execute.call_args[0]
+    assert "INSERT INTO saas_repo_tracking" in last_sql
+    assert last_params == ("user-1", "owner/repo-a", 15000)
+
+
+@patch("n3mo.saas_db.release_connection")
+@patch("n3mo.saas_db.get_connection")
+def test_get_subscription_applies_tier_defaults_for_admin(mock_get_conn, mock_release_conn):
+    from n3mo.saas_db import get_subscription
+
+    mock_cur = MagicMock()
+    mock_cur.fetchone.side_effect = [None, (999001,)]
+    mock_conn = MagicMock()
+    mock_conn.cursor.return_value.__enter__.return_value = mock_cur
+    mock_get_conn.return_value = mock_conn
+
+    with patch.dict(os.environ, {"ADMIN_GITHUB_IDS": "999001"}):
+        sub = get_subscription("admin-uuid", "user")
+
+    assert sub["plan_type"] == "enterprise"
+    assert sub["status"] == "active"
+    assert sub["repos_limit"] == -1
+    assert sub["lines_of_code_limit"] == -1
+    assert sub["loc_per_repo_limit"] == -1
+
+
+def test_free_tier_and_restructured_pricing():
+    from n3mo.pricing import PRICING_TIERS, TIER_ORDER, UNLIMITED
+
+    assert TIER_ORDER[0] == "free"
+    assert PRICING_TIERS["free"]["price_usd"] == 0
+    assert PRICING_TIERS["free"]["price_in_cents"] == 0
+    assert PRICING_TIERS["free"]["repos_limit"] == 1
+    assert PRICING_TIERS["free"]["loc_per_repo"] == 150_000
+
+    assert PRICING_TIERS["standard"]["price_usd"] == 15
+    assert PRICING_TIERS["standard"]["loc_per_repo"] >= 300_000
+    assert PRICING_TIERS["pro"]["price_usd"] == 49
+    assert PRICING_TIERS["team_basic"]["price_usd"] == 149
+    assert PRICING_TIERS["team_pro"]["price_usd"] == 299
+    assert PRICING_TIERS["team_pro"]["repos_limit"] == UNLIMITED
+
+
+@patch("n3mo.api_server.check_rate_limit")
+def test_create_order_rejects_free_tier(_mock_rate_limit):
+    from n3mo.api.auth import get_current_user_from_token
+
+    app.dependency_overrides[get_current_user_from_token] = lambda: {
+        "user_id": "11111111-1111-1111-1111-111111111111",
+        "github_id": 12345,
+    }
+    try:
+        resp = client.post("/api/billing/create-order", json={"tier_id": "free"})
+        assert resp.status_code == 400
+        assert "does not require paid checkout" in resp.json()["detail"]
+    finally:
+        app.dependency_overrides.clear()
+
+
+@patch("n3mo.api_server.update_subscription")
+@patch("n3mo.api_server.get_user_repo_loc_stats", return_value={"total_repos": 0, "per_repo": [], "total_loc": 0})
+def test_activate_free_plan_endpoint(mock_loc_stats, mock_update_sub):
+    from n3mo.api.auth import get_current_user_from_token
+
+    mock_update_sub.return_value = {"plan_type": "free", "status": "active"}
+    app.dependency_overrides[get_current_user_from_token] = lambda: {
+        "user_id": "11111111-1111-1111-1111-111111111111",
+        "github_id": 12345,
+    }
+    try:
+        resp = client.post("/api/billing/activate-free")
+        assert resp.status_code == 200
+        assert resp.json()["subscription"]["plan_type"] == "free"
+        mock_update_sub.assert_called_once_with(
+            owner_id="11111111-1111-1111-1111-111111111111",
+            owner_type="user",
+            plan_type="free",
+            status="active",
+            expires_at=None,
+            repos_limit=1,
+            lines_of_code_limit=150_000,
+            loc_per_repo_limit=150_000,
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_worker_allows_public_repo_free_forever():
+    import n3mo.worker as worker
+
+    with patch.dict(os.environ, {
+        "TARGET_REPO": "owner/public-oss",
+        "PR_NUMBER": "42",
+        "USER_ID": "11111111-1111-1111-1111-111111111111",
+    }), \
+        patch("n3mo.worker.fetch_pr_details", return_value={
+            "base": {"sha": "a" * 40, "repo": {"clone_url": "https://github.com/owner/public-oss.git", "private": False}},
+            "head": {"sha": "b" * 40},
+        }), \
+        patch("n3mo.worker.checkout_repo", return_value="/tmp/repo"), \
+        patch("n3mo.worker.subprocess.run"), \
+        patch("n3mo.worker.get_changed_files", return_value=["app.py"]), \
+        patch("n3mo.worker.calculate_repo_loc", return_value=800_000), \
+        patch("n3mo.saas_db.check_and_track_repo") as mock_track, \
+        patch("n3mo.worker.run_indexer_for_path") as mock_indexer, \
+        patch("n3mo.worker.get_project_id", return_value="proj-1"), \
+        patch("n3mo.worker.get_impact_for_changed_files", return_value={}), \
+        patch("n3mo.worker.merge_impacts", return_value={}), \
+        patch("n3mo.worker.format_impact_markdown", return_value="ok"), \
+        patch("n3mo.worker.post_github_comment") as mock_comment:
+        worker.main()
+
+    mock_track.assert_not_called()
+    assert mock_indexer.call_count == 2
+    mock_comment.assert_called_once()
+
 
 

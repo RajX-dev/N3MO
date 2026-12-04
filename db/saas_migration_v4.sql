@@ -1,13 +1,6 @@
--- db/saas_migration_v4.sql
--- Migration script to add rate limiting and webhook replay protection tables
+-- N3MO SaaS Pricing Migration v4 (Free Tier & Restructured Quotas)
+-- Run this ONCE in Supabase SQL Editor against your production database.
 
-CREATE TABLE IF NOT EXISTS rate_limits (
-    key TEXT PRIMARY KEY,
-    request_count INT NOT NULL DEFAULT 1,
-    reset_at TIMESTAMP NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS webhook_deliveries (
-    delivery_id TEXT PRIMARY KEY,
-    received_at TIMESTAMP DEFAULT NOW()
-);
+ALTER TABLE subscriptions DROP CONSTRAINT IF EXISTS subscriptions_plan_type_check;
+ALTER TABLE subscriptions ADD CONSTRAINT subscriptions_plan_type_check
+    CHECK (plan_type IN ('none', 'free', 'standard', 'pro', 'team_basic', 'team_pro', 'enterprise'));
