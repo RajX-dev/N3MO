@@ -234,7 +234,8 @@ def parse_single_file(file_path):
 def start_docker_services():
     import subprocess
     import os
-    
+    from n3mo.core.database import ensure_postgres_env
+
     logger.info("🐳 Checking Docker services...")
     package_dir = os.path.dirname(os.path.abspath(__file__))
     compose_path = os.path.join(package_dir, "docker-compose.yml")
@@ -247,17 +248,21 @@ def start_docker_services():
     if not os.path.exists(compose_path):
         logger.warning("⚠️ Warning: docker-compose.yml not found. Skipping automatic Docker startup.")
         return
-        
-    cmd = ["docker", "compose", "-f", compose_path, "up", "-d"]
+
+    env_path, pg_password = ensure_postgres_env()
+    compose_env = os.environ.copy()
+    compose_env.setdefault("POSTGRES_PASSWORD", pg_password)
+
+    cmd = ["docker", "compose", "-f", compose_path, "--env-file", env_path, "up", "-d"]
     try:
         logger.info(f"🚀 Running: {' '.join(cmd)}")
-        subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True, env=compose_env)
         logger.info("✅ Docker services started successfully.")
     except (subprocess.CalledProcessError, FileNotFoundError):
-        cmd_fallback = ["docker-compose", "-f", compose_path, "up", "-d"]
+        cmd_fallback = ["docker-compose", "-f", compose_path, "--env-file", env_path, "up", "-d"]
         try:
             logger.info(f"🚀 Running fallback: {' '.join(cmd_fallback)}")
-            subprocess.run(cmd_fallback, capture_output=True, text=True, check=True)
+            subprocess.run(cmd_fallback, capture_output=True, text=True, check=True, env=compose_env)
             logger.info("✅ Docker services started successfully (using docker-compose).")
         except Exception as ex:
             logger.error(f"❌ Failed to run docker compose: {ex}")

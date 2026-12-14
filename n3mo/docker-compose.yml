@@ -3,13 +3,13 @@ services:
     image: postgres:15
     container_name: n3mo-postgres
     environment:
-      POSTGRES_DB: n3mo
-      POSTGRES_USER: n3mo
-      POSTGRES_PASSWORD: n3mo
+      POSTGRES_DB: ${POSTGRES_DB:-n3mo}
+      POSTGRES_USER: ${POSTGRES_USER:-n3mo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env or run n3mo setup --postgres}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U n3mo -d n3mo"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-n3mo} -d ${POSTGRES_DB:-n3mo}"]
       interval: 5s
       timeout: 5s
       retries: 5

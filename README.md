@@ -583,6 +583,15 @@ Your sponsorship helps fund:
 ---
 
 
+## 🔒 Security & Upgrading from `<= 2.0.3`
+
+- Please report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+- **Upgrading existing Docker PostgreSQL installs (`<= 2.0.3`):** Earlier releases bound `5432:5432` on all interfaces with a default `n3mo` password. As of `2.0.4`, N3MO binds Postgres to `127.0.0.1:5432` only and generates a random password in `~/.n3mo/postgres.env`. If you already created a `n3mo-postgres` volume with `<= 2.0.3`, recreate the container with the updated compose file and rotate the role password:
+  ```bash
+  docker exec -it n3mo-postgres psql -U n3mo -d n3mo -c "ALTER ROLE n3mo WITH PASSWORD '<new-random-password>';"
+  ```
+  (Thanks to `@arhuman` / KwalitAI for the responsible disclosure.)
+
 ## 🙏 Acknowledgments
 
 * **[Tree-sitter](https://tree-sitter.github.io/)** — for robust, incremental, error-tolerant parsing
