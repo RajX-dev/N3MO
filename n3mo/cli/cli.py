@@ -469,19 +469,10 @@ def cmd_setup(args):
         print("  👉 Once started, run: n3mo setup\n")
         return
 
-    # 3. Create .env if not present
-    package_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(package_dir)
-    env_path = os.path.join(project_root, ".env")
-    env_example_path = os.path.join(project_root, ".env.example")
-    
-    if os.path.exists(env_example_path) and not os.path.exists(env_path):
-        import shutil
-        try:
-            shutil.copy(env_example_path, env_path)
-            print(f"  {CYAN}✓{R} Environment file .env created with default settings.")
-        except Exception as e:
-            print(f"  {AMBER}⚠️{R} Could not copy .env: {e}")
+    # 3. Ensure local Postgres credentials exist with a generated random password
+    from n3mo.core.database import ensure_postgres_env
+    pg_env_path, _ = ensure_postgres_env()
+    print(f"  {CYAN}✓{R} PostgreSQL credentials configured in {WHITE}{pg_env_path}{R}")
 
     # 4. Start Docker services
     from n3mo.core.run_indexer import start_docker_services, wait_for_postgres_and_schema

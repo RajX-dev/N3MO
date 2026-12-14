@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import contextvars
 from importlib import metadata as importlib_metadata
 import os
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -286,6 +287,79 @@ def _is_sqlite_conn(conn: Any) -> bool:
     return getattr(conn, "backend", None) == "sqlite"
 
 
+def get_postgres_env_path() -> str:
+    """Return path to N3MO's local PostgreSQL credentials file (~/.n3mo/postgres.env)."""
+    return os.path.join(os.path.expanduser("~"), ".n3mo", "postgres.env")
+
+
+def _read_env_value(env_path: str, key: str) -> str | None:
+    if not os.path.isfile(env_path):
+        return None
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                if k.strip() == key:
+                    val = v.strip().strip('"').strip("'")
+                    return val or None
+    except OSError:
+        return None
+    return None
+
+
+def load_postgres_password() -> str | None:
+    """Return POSTGRES_PASSWORD from env, ~/.n3mo/postgres.env, or CWD .env (never a hardcoded default)."""
+    env_pw = os.getenv("POSTGRES_PASSWORD")
+    if env_pw:
+        return env_pw
+    for candidate in (get_postgres_env_path(), os.path.join(os.getcwd(), ".env")):
+        val = _read_env_value(candidate, "POSTGRES_PASSWORD")
+        if val:
+            return val
+    return None
+
+
+def ensure_postgres_env() -> tuple[str, str]:
+    """Ensure ~/.n3mo/postgres.env exists with a generated random password if unset.
+
+    Returns ``(env_file_path, password)``.
+    """
+    env_path = get_postgres_env_path()
+    existing = load_postgres_password()
+    if existing:
+        # Ensure env_path exists for docker compose --env-file when password came from env
+        if not os.path.isfile(env_path):
+            os.makedirs(os.path.dirname(env_path), exist_ok=True)
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write(
+                    f"POSTGRES_DB={os.getenv('POSTGRES_DB', 'n3mo')}\n"
+                    f"POSTGRES_USER={os.getenv('POSTGRES_USER', 'n3mo')}\n"
+                    f"POSTGRES_PASSWORD={existing}\n"
+                )
+            try:
+                os.chmod(env_path, 0o600)
+            except OSError:
+                pass
+        return env_path, existing
+
+    password = secrets.token_hex(32)
+    os.makedirs(os.path.dirname(env_path), exist_ok=True)
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write(
+            f"POSTGRES_DB={os.getenv('POSTGRES_DB', 'n3mo')}\n"
+            f"POSTGRES_USER={os.getenv('POSTGRES_USER', 'n3mo')}\n"
+            f"POSTGRES_PASSWORD={password}\n"
+        )
+    try:
+        os.chmod(env_path, 0o600)
+    except OSError:
+        pass
+    return env_path, password
+
+
 def get_pool() -> Any:
     """Return or initialize the PostgreSQL threaded connection pool."""
     if not HAS_PSYCOPG2 or pg_pool is None:
@@ -306,6 +380,12 @@ def get_pool() -> Any:
                         dsn=db_url,
                     )
                 else:
+                    pg_password = load_postgres_password()
+                    if not pg_password:
+                        raise DatabaseConnectionError(
+                            "POSTGRES_PASSWORD is not set. Run `n3mo setup --postgres` "
+                            "or set POSTGRES_PASSWORD / DATABASE_URL."
+                        )
                     _pool = pg_pool.ThreadedConnectionPool(
                         minconn=2,
                         maxconn=10,
@@ -313,7 +393,7 @@ def get_pool() -> Any:
                         port=os.getenv("POSTGRES_PORT", "5432"),
                         database=os.getenv("POSTGRES_DB", "n3mo"),
                         user=os.getenv("POSTGRES_USER", "n3mo"),
-                        password=os.getenv("POSTGRES_PASSWORD", "n3mo"),
+                        password=pg_password,
                     )
     return _pool
 
