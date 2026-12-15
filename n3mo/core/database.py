@@ -184,7 +184,7 @@ def is_postgres_configured() -> bool:
         return True
     if env_backend == "sqlite":
         return False
-    return bool(os.getenv("DATABASE_URL") or os.getenv("POSTGRES_HOST"))
+    return bool((os.getenv("DATABASE_URL") or "").strip() or (os.getenv("POSTGRES_HOST") or "").strip())
 
 
 def get_db_backend(backend_override: str | None = None) -> str:
@@ -207,7 +207,7 @@ def get_db_backend(backend_override: str | None = None) -> str:
     if env_backend in valid:
         return env_backend
 
-    if os.getenv("DATABASE_URL") or os.getenv("POSTGRES_HOST"):
+    if (os.getenv("DATABASE_URL") or "").strip() or (os.getenv("POSTGRES_HOST") or "").strip():
         return "postgres"
 
     return "sqlite"
@@ -328,6 +328,8 @@ def ensure_postgres_env() -> tuple[str, str]:
     Returns ``(env_file_path, password)``.
     """
     env_path = get_postgres_env_path()
+    pg_db = (os.getenv("POSTGRES_DB") or "").strip() or "n3mo"
+    pg_user = (os.getenv("POSTGRES_USER") or "").strip() or "n3mo"
     existing = load_postgres_password()
     if existing:
         # Ensure env_path exists for docker compose --env-file when password came from env
@@ -335,8 +337,8 @@ def ensure_postgres_env() -> tuple[str, str]:
             os.makedirs(os.path.dirname(env_path), exist_ok=True)
             with open(env_path, "w", encoding="utf-8") as f:
                 f.write(
-                    f"POSTGRES_DB={os.getenv('POSTGRES_DB', 'n3mo')}\n"
-                    f"POSTGRES_USER={os.getenv('POSTGRES_USER', 'n3mo')}\n"
+                    f"POSTGRES_DB={pg_db}\n"
+                    f"POSTGRES_USER={pg_user}\n"
                     f"POSTGRES_PASSWORD={existing}\n"
                 )
             try:
@@ -349,8 +351,8 @@ def ensure_postgres_env() -> tuple[str, str]:
     os.makedirs(os.path.dirname(env_path), exist_ok=True)
     with open(env_path, "w", encoding="utf-8") as f:
         f.write(
-            f"POSTGRES_DB={os.getenv('POSTGRES_DB', 'n3mo')}\n"
-            f"POSTGRES_USER={os.getenv('POSTGRES_USER', 'n3mo')}\n"
+            f"POSTGRES_DB={pg_db}\n"
+            f"POSTGRES_USER={pg_user}\n"
             f"POSTGRES_PASSWORD={password}\n"
         )
     try:
@@ -372,7 +374,7 @@ def get_pool() -> Any:
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                db_url = os.getenv("DATABASE_URL")
+                db_url = (os.getenv("DATABASE_URL") or "").strip()
                 if db_url:
                     _pool = pg_pool.ThreadedConnectionPool(
                         minconn=2,
@@ -389,10 +391,10 @@ def get_pool() -> Any:
                     _pool = pg_pool.ThreadedConnectionPool(
                         minconn=2,
                         maxconn=10,
-                        host=os.getenv("POSTGRES_HOST", "localhost"),
-                        port=os.getenv("POSTGRES_PORT", "5432"),
-                        database=os.getenv("POSTGRES_DB", "n3mo"),
-                        user=os.getenv("POSTGRES_USER", "n3mo"),
+                        host=(os.getenv("POSTGRES_HOST") or "").strip() or "localhost",
+                        port=(os.getenv("POSTGRES_PORT") or "").strip() or "5432",
+                        database=(os.getenv("POSTGRES_DB") or "").strip() or "n3mo",
+                        user=(os.getenv("POSTGRES_USER") or "").strip() or "n3mo",
                         password=pg_password,
                     )
     return _pool

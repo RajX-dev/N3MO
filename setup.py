@@ -22,7 +22,14 @@ setup(
     packages=find_packages(),
     include_package_data=True,
     package_data={
-        "n3mo": ["docker-compose.yml", "db/*.sql"],
+        "n3mo": [
+            "docker-compose.yml",
+            "db/*.sql",
+            "db/alembic.ini",
+            "db/migrations/*.py",
+            "db/migrations/*.mako",
+            "db/migrations/versions/*.py",
+        ],
     },
     install_requires=requirements,
     entry_points={
