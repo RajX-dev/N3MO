@@ -31,3 +31,5 @@ cryptography
 razorpay
 python-dotenv
 types-psycopg2
+alembic
+sqlalchemy

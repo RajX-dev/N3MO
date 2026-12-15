@@ -456,7 +456,7 @@ def cmd_setup(args):
         print("  N3MO requires Docker to run its PostgreSQL (graph storage) automatically.")
         print("\n  👉 Please download and install Docker Desktop:")
         print(f"     {BLUE}\033[4mhttps://www.docker.com/products/docker-desktop/\033[0m")
-        print("  👉 Once installed, start Docker Desktop and run: n3mo setup\n")
+        print("  👉 Once installed, start Docker Desktop and run: n3mo setup --postgres\n")
         return
 
     # 2. Check if Docker Daemon is running
@@ -466,7 +466,7 @@ def cmd_setup(args):
     except (subprocess.CalledProcessError, FileNotFoundError):
         print(f"\n  {RED}✗{R} {BOLD}Docker daemon is not running.{R}")
         print("  Please make sure Docker Desktop is started and active.")
-        print("  👉 Once started, run: n3mo setup\n")
+        print("  👉 Once started, run: n3mo setup --postgres\n")
         return
 
     # 3. Ensure local Postgres credentials exist with a generated random password
@@ -479,8 +479,11 @@ def cmd_setup(args):
     print(f"  {CYAN}▸{R} Starting PostgreSQL container...")
     start_docker_services()
     
-    # 5. Wait for DB and schema
-    if wait_for_postgres_and_schema(timeout=25):
+    # 5. Wait for DB and run Alembic migrations
+    print(f"  {CYAN}▸{R} Waiting for PostgreSQL and applying database migrations...")
+    with use_db_backend("postgres"):
+        ready = wait_for_postgres_and_schema(timeout=25)
+    if ready:
         print(f"{GRAY}  {'─' * W}{R}")
         print(f"  {CYAN}🎉{R} {BOLD}{WHITE}N3MO is fully set up and ready to analyze your repositories!{R}")
         print(f"{GRAY}  {'─' * W}{R}")

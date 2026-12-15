@@ -63,9 +63,7 @@ jobs:
         import os
         import time
         import psycopg2
-
-        with open("db/schema.sql", "r", encoding="utf-8") as f:
-            sql = f.read()
+        from n3mo.db.migrate import run_postgres_migrations
 
         conn = None
         for _ in range(15):
@@ -82,12 +80,8 @@ jobs:
                 time.sleep(1)
 
         assert conn is not None, "PostgreSQL failed to become ready"
-        try:
-            with conn.cursor() as cur:
-                cur.execute(sql)
-            conn.commit()
-        finally:
-            conn.close()
+        conn.close()
+        run_postgres_migrations()
         EOF
         pytest -v tests/
 

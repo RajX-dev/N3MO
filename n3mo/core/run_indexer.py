@@ -271,44 +271,19 @@ def start_docker_services():
 def wait_for_postgres_and_schema(timeout=30):
     import time
     from n3mo.core.database import get_connection, release_connection
-    
-    logger.info("⏳ Waiting for PostgreSQL database and schema to be ready...")
+    from n3mo.db.migrate import run_postgres_migrations
+
+    logger.info("⏳ Waiting for PostgreSQL database to be ready...")
     start_time = time.time()
+    connected = False
     while time.time() - start_time < timeout:
         conn = None
         try:
-            conn = get_connection()
+            conn = get_connection(backend_override="postgres")
             with conn.cursor() as cur:
-                cur.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'projects'")
-                exists = cur.fetchone()
-                if not exists:
-                    package_dir = os.path.dirname(os.path.abspath(__file__))
-                    logger.info("🗄️ Database empty. Initializing schema from db/schema.sql...")
-                    schema_path = os.path.join(package_dir, "db", "schema.sql")
-                    if not os.path.exists(schema_path):
-                        # Fallback for dev mode
-                        schema_path = os.path.join(os.path.dirname(package_dir), "db", "schema.sql")
-                    if os.path.exists(schema_path):
-                        with open(schema_path, "r", encoding="utf-8") as f:
-                            schema_sql = f.read()
-                        cur.execute(schema_sql)
-                        conn.commit()
-                        logger.info("✅ Database schema initialized successfully.")
-
-                cur.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'projects'")
-                exists = cur.fetchone()
-                if exists:
-                    cur.execute("""
-                        CREATE TABLE IF NOT EXISTS files (
-                            project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
-                            file_path TEXT NOT NULL,
-                            sha256 TEXT NOT NULL,
-                            PRIMARY KEY (project_id, file_path)
-                        )
-                    """)
-                    conn.commit()
-                    logger.info("✅ PostgreSQL database and schema are ready!")
-                    return True
+                cur.execute("SELECT 1")
+            connected = True
+            break
         except Exception:
             pass
         finally:
@@ -318,9 +293,19 @@ def wait_for_postgres_and_schema(timeout=30):
                 except Exception:
                     pass
         time.sleep(1.0)
-            
-    logger.error("❌ Timeout waiting for PostgreSQL/schema to start. Please check container health.")
-    return False
+
+    if not connected:
+        logger.error("❌ Timeout waiting for PostgreSQL to start. Please check container health.")
+        return False
+
+    try:
+        logger.info("🗄️ Applying PostgreSQL migrations...")
+        run_postgres_migrations()
+        logger.info("✅ PostgreSQL database and migrations are ready!")
+        return True
+    except Exception as e:
+        logger.error(f"❌ Failed to apply PostgreSQL migrations: {e}")
+        return False
 
 def clear_all_data(exclude_url=None):
     from n3mo.core.database import clear_other_projects
