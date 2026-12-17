@@ -20,17 +20,17 @@
 [![Discord](https://img.shields.io/badge/Discord-Join_Community-7289da?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/cTgZKHf2G)
 
 
-**A structural code intelligence layer that transforms source code into a queryable knowledge graph for search, impact analysis, and AI-powered development.**
+**A Python-first static call-graph & diff-based test-selection engine that turns git diffs into exact blast-radius verdicts and runnable CI test targets.**
 
-*Parse once. Query forever. Know exactly what breaks before it does.*
+*Parse once. Run only the tests your diff actually touches.*
 
-> *"Text diffs are the source of all code review anxiety. A developer modifies a core utility, and the reviewer has to spend an hour mentally tracing downstream services to guess if it's safe to merge. N3MO replaces human guesswork with hard math."* 
-> 
-> **[Automate PR blast-radius checks & commercial licensing at n3mo.shop →](https://n3mo.shop)**
+> *"Text diffs don't tell you which downstream entry points or tests a change can reach. N3MO parses your codebase's ASTs locally into SQLite (or PostgreSQL), traces transitive callers, and outputs the exact test subset to run in CI."*
+>
+> **[Automate PR blast-radius verdicts at n3mo.shop →](https://n3mo.shop)**
 
-**📜 Dual-Licensed under [AGPL-3.0](LICENSE) + [Commercial License](COMMERCIAL.md)** — Free for individuals, open source, and internal team use. • [Hosted SaaS / Devtool OEM / Enterprise →](COMMERCIAL.md)
+**📜 Dual-Licensed under [AGPL-3.0](LICENSE) + [Commercial License](COMMERCIAL.md)** — Free for individuals, open source, and internal team use. • [License History (CHANGELOG) →](CHANGELOG.md)
 
-[What is N3MO](#-what-is-n3mo) • [Capabilities](#-core-capabilities) • [Installation](#-installation) • [Usage](#-usage) • [MCP](#-model-context-protocol-mcp) • [CI/CD SaaS](#%EF%B8%8F-enterprise-cicd-automation-the-saas-pivot) • [Benchmarks](#-benchmarks) • [Tutorial](#-tutorial) • [Sponsor](#-sponsor)
+[What is N3MO](#-what-is-n3mo) • [Capabilities](#-core-capabilities) • [Installation](#-installation) • [Test Selection](#-diff-based-test-selection-ci) • [MCP](#-model-context-protocol-mcp) • [Benchmarks](#-benchmarks) • [Limitations](#-limitations) • [Sponsor](#-sponsor)
 
 </div>
 
@@ -48,7 +48,8 @@ For engineering leaders and teams, N3MO acts as a **structural insurance policy*
 * **🛡️ Eliminate Regression Risks** — Utility functions are rarely refactored because developers fear unknown side effects. N3MO maps the transitive blast radius of any symbol to arbitrary depth, showing you exactly what will break before you make the edit. **[Automate this in your CI/CD →](https://n3mo.shop)**
 * **🏎️ Rapid Developer Onboarding** — Instead of senior engineers spending hours explaining codebase flow to new hires, developers run one command to visualize complex call chains and parent-child dependencies interactively.
 * **🤖 AI-Agent Ready Infrastructure** — Modern LLM agents (Cursor, Claude Desktop) are limited by context windows and text search. N3MO's native MCP server lets agents query the actual code graph, enabling fast, hallucination-free refactoring.
-* **⚡ No Embeddings, No Drift** — N3MO is pure static analysis: Tree-sitter AST parsing into PostgreSQL. There's no vector index to keep in sync, no embedding cost per repo, and no semantic-similarity guesswork — every edge in the graph is an exact, verifiable relationship.
+* **⚡ No Embeddings, No Drift** — N3MO is pure static analysis: Tree-sitter + Python AST parsing into local SQLite (`.n3mo/n3mo.db`) or PostgreSQL. There's no vector index to keep in sync and no embedding cost per repo.
+* **🧪 Diff-Based Test Selection** — `n3mo diff main --tests-only` maps changed symbols and transitive callers onto test imports, `mock.patch` targets, and helper modules so CI runs only impacted tests (with automatic full-suite fallback on `conftest.py` / config / migration edits).
 
 ### 📊 How N3MO Compares
 
@@ -59,7 +60,7 @@ For engineering leaders and teams, N3MO acts as a **structural insurance policy*
 | **Blast Radius Mapping** | ❌ None | ❌ Flat search-result list | 🎨 **Interactive visual orbit map** |
 | **CI/CD Integration** | ❌ None | ❌ Bound to IDE runtime | ⚙️ **Dockerized CLI + CTE queries** |
 | **AI Agent Integration** | ❌ Injected file chunks | ⚠️ Manual context copy | 🤖 **Native MCP server** |
-| **Language Coverage** | ✅ Any text file | ⚠️ Language-specific plugins | ✅ **27 Tree-sitter grammars** |
+| **Language Coverage** | ✅ Any text file | ⚠️ Language-specific plugins | 🐍 **Python-first** (+ JS/TS/Java depth, 27 grammars total) |
 | **Indexing Method** | N/A | N/A | ✅ **Deterministic AST parse — no embeddings, no LLM calls** |
 
 ### 🛠️ The Core Problem N3MO Solves
@@ -109,9 +110,9 @@ Result:    3 direct callers → 5 ripple effects
 
 | | Start here |
 |---|---|
-| **Individual Developers** | `pip install n3mo` → index locally, query instantly. Bring N3MO to Cursor/Claude via our native MCP server. Open source and free under PolyForm Noncommercial. |
-| **Code Reviewers & Team Leads** | Stop merging blindly. Install the **N3MO Webhook** via [n3mo.shop](https://n3mo.shop) to get deterministic blast-radius comments on every PR automatically. |
-| **Engineering Leaders** | Offload pipeline infrastructure entirely. Zero-config, cloud-managed graph engine. No local PostgreSQL to maintain, zero data retention, and strict privacy. |
+| **Individual Developers** | `pip install n3mo` → index locally into zero-Docker SQLite, query impact, and run targeted pytest suites. Open source and free under **AGPL-3.0**. |
+| **Code Reviewers & Team Leads** | Stop merging blindly. Install the **N3MO GitHub App / Webhook** via [n3mo.shop](https://n3mo.shop) for concise `◈ N3MO Verdict` PR comments. |
+| **CI & Platform Teams** | Plug `pytest $(n3mo diff main --tests-only)` into CI to skip unrelated test files on scoped PRs while falling back automatically on global fixture/config edits. |
 
 
 ---
@@ -121,19 +122,19 @@ Result:    3 direct callers → 5 ripple effects
 
 ### Ingestion & Parsing
 
-* **Multi-language support** — 27 Tree-sitter grammars supported (dynamically loaded); actively benchmarked on 10 major languages including Python, JS/TS, Go, Java, and C/C++
+* **Multi-language support** — Deep Python call-graph resolution (scope, imports, MRO inheritance, `super()`, typed receivers); JS/TS and Java support partial call resolution; 24 additional Tree-sitter grammars provide symbol extraction and basic local matching.
 * **Parallel AST ingestion** — `ProcessPoolExecutor` distributes CPU-bound parsing across all available cores
 * **Incremental re-indexing** — SHA-256 file hashing skips unchanged files automatically
-* **Idempotent operations** — re-indexing updates existing data without duplication
-* **Smart exclusions** — case-insensitive directory filters and camelCase-aware filename checks prevent false positives (e.g. allows `contest.py` while skipping `test_*.py`)
+* **Idempotent operations** — re-running ingestion produces identical results without duplication
+* **Smart exclusions** — filters build artifacts, `vendor/`, minified `.min.js`/`.bundle.js`, and excludes `tests/` from the production symbol graph (crawled separately for `--tests-only`)
 
 ### Analysis & Querying
 
 * **Symbol extraction** — functions, classes, methods with full file path + line context
 * **Hierarchical modeling** — parent-child relationships (Module → Class → Method)
 * **Call graph construction** — who calls whom, resolved at ingestion time
-* **Scope-aware resolution** — class scope > local file > imports > qualified dot paths > global
-* **Blast radius analysis** — recursive CTE traversal to arbitrary depth with cycle guards
+* **Scope + MRO resolution** — class & inherited MRO (`self.`, `super().`) > local file > direct imports > qualified submodule/typed-receiver paths (no noisy global name guessing)
+* **Blast radius analysis** — recursive SQL CTE traversal (SQLite & PostgreSQL) to arbitrary depth with cycle guards
 
 ### Performance
 
@@ -173,7 +174,7 @@ Result:    3 direct callers → 5 ripple effects
 
 </div>
 
-> Tree-sitter parsing supported for 27 languages. Deep semantic call graph mapping currently optimized for Python, JS/TS, and Java.
+> Tree-sitter symbol parsing supports 27 languages, but **N3MO is Python-first**: deep call resolution (MRO, `super()`, submodule imports, receiver types) and published precision/recall benchmarks currently apply to **Python** (with JS/TS and Java at partial depth, and remaining grammars at symbol-index level). See [Limitations](#-limitations).
 
 
 ---
@@ -200,8 +201,23 @@ pip install n3mo
 cd /path/to/your/project
 n3mo index
 n3mo diff main
+n3mo diff main --tests-only
 n3mo impact my_function
 ```
+
+### ⚡ Diff-Based Test Selection (CI)
+
+Turn your PR diff's blast radius directly into a `pytest` target list:
+
+```bash
+# Run only the tests statically reachable from your PR diff
+pytest $(n3mo diff origin/main --tests-only)
+
+# Or inspect JSON selection metadata (`impacted_tests`, `full_suite_recommended`, reasons)
+n3mo diff origin/main --format json
+```
+
+When shared fixtures or packaging files change (`conftest.py`, `setup.py`, `pyproject.toml`, `requirements*.txt`, migrations, `.github/workflows/`), `n3mo diff` sets `full_suite_recommended: true` and selects the full suite automatically. On documentation-only changes (`README.md`, `.md`, images), it selects `0` tests.
 
 Pass `--format json` on `n3mo diff` or `n3mo impact` for machine-readable output. For container PostgreSQL instead of local SQLite, pass `--postgres` or run `n3mo setup --postgres`.
 
@@ -315,7 +331,7 @@ https://github.com/user-attachments/assets/tutorial.mp4
 
 | Step | What You'll See |
 |:---|:---|
-| **1. Install & Setup** | `pip install n3mo` → `n3mo setup` spins up Docker + PostgreSQL in one command |
+| **1. Install & Index** | `pip install n3mo` → `n3mo index` builds the local `.n3mo/n3mo.db` SQLite graph (zero Docker) |
 | **2. Index a Codebase** | `n3mo index` parses ASTs across 27 languages and builds the call graph |
 | **3. Query Impact** | `n3mo impact "symbol_name"` traces direct callers and transitive ripple effects |
 | **4. Visualize** | `--graph` flag launches the interactive orbit map in your browser |
@@ -375,25 +391,15 @@ Teams wanting managed PR automation or devtool makers embedding N3MO inside comm
 ---
 
 
-## ☁️ Enterprise CI/CD Automation (The SaaS Pivot)
+## ☁️ Hosted PR Automation (`n3mo.shop`)
 
-Running deterministic AST parsing in a local loop is great, but manually building multi-step YAML actions, maintaining CI database infrastructure, and orchestrating PR timeline events is a massive friction point for engineering teams. 
+Running static AST checks locally is fast, and **[n3mo.shop](https://n3mo.shop)** packages the same PR diff engine as a managed GitHub webhook for teams that don't want to maintain CI glue.
 
-**[n3mo.shop](https://n3mo.shop)** is our definitive, zero-maintenance infrastructure layer that abstracts all of this away. 
+* **Zero-Config Webhooks:** Connect a repository on `n3mo.shop` without YAML boilerplate.
+* **Concise `◈ N3MO Verdict` Comments:** Posts reachable surfaces (CLI/MCP/API/worker), static test linkage, body vs. signature change classification, pinned `head_sha` call sites, and collapsible downstream ripples.
+* **Ephemeral Checkouts & Privacy:** PR webhooks run against temporary git checkouts solely to parse AST structure, count LOC for plan quotas, and post the verdict comment—without sending your code to third-party LLM or embedding APIs. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 
-* **Zero-Config Webhooks:** 2-click GitHub App sync. No YAML boilerplate to maintain.
-* **Automated Inline PR Comments:** N3MO hooks into your repository and posts the exact blast radius directly into your GitHub review timeline:
-  
-  ```markdown
-  ◈ N3MO Pull Request Impact Analysis
-  ⚠️ Blast Radius Detected: Modifying `core_auth.py` transitively impacts 3 downstream services.
-  - `api/billing.py:process_payment()`
-  - `web/handlers.py:login_route()`
-  - `cron/sync_users.py:execute()`
-  ```
-* **Strict "Zero-Trust" Privacy:** We only parse structural AST metadata (symbol relationships). **Your raw source code is never stored on our servers.** The ephemeral parsing container is instantly destroyed the millisecond the PR comment is posted.
-
-**[Offload your pipeline infrastructure today at n3mo.shop →](https://n3mo.shop)**
+**[Try the Free Tier at n3mo.shop →](https://n3mo.shop)**
 
 
 ---
@@ -467,7 +473,7 @@ N3MO uses SHA-256 file hashing to skip unchanged files on subsequent runs.
 
 ### Query Performance
 
-Impact analysis uses PostgreSQL recursive CTEs with cycle guards. Query times are independent of repository size — they depend only on the size of the result subgraph.
+Impact analysis uses recursive CTEs (in both SQLite and PostgreSQL) with cycle guards. Query times depend primarily on the size of the result subgraph:
 
 | Query Type | Typical Latency |
 |:---|:---|
@@ -475,11 +481,51 @@ Impact analysis uses PostgreSQL recursive CTEs with cycle guards. Query times ar
 | Full blast radius (depth ≤ 5) | **< 50 ms** |
 | Complete graph traversal | **< 200 ms** |
 
-### Running the Benchmark
+### Call-Graph Precision & Recall (Measured on Django)
+
+Rather than claiming 100% accuracy, we benchmarked N3MO's Python call graph against **real runtime execution traces (`sys.setprofile`)** across **773 tests** in 5 Django suites (`view_tests`, `generic_views`, `model_forms`, `urls`, `middleware` — `3,937` observed Django→Django call edges; `605` indexed files, `9,750` symbols, `31,450` extracted calls):
+
+| Resolver Version | Executed-Site Precision | Exact Fn Recall | Recall (+ Class `__init__`) | Notes |
+|:---|:---|:---|:---|:---|
+| **Baseline (`<= 2.0.4`, with global fallback)** | `78.7%` (`1,551 / 1,971`) | `31.5%` | `36.5%` (`1,438 / 3,937`) | Global name fallback hit only `34.5%` precision due to `super()` / `set()` / `tuple()` / `list()` / cross-language collisions |
+| **Current (Strict Scope + MRO + `super()` + Typed Receivers)** | **`94.3%`** (`1,783 / 1,891`) | **`37.9%`** | **`42.2%`** (`1,660 / 3,937`) | Eliminated global fallback hallucinations (`A_super`: `99.3%`, `B_local`: `96.2%`, `A_class`: `93.8%`, `C_import`: `93.3%`, `D_qualified`: `81.5%`) |
+
+Reproduce anytime on a local Django checkout:
+
+```bash
+python benchmarks/measure_accuracy.py --repo /path/to/django
+```
+
+### CI Test-Selection Selectivity & Runtime Savings
+
+Measured with `python benchmarks/benchmark_test_selection.py` on N3MO (`9.16s` full suite, `8` test files) and `select_impacted_tests` across Django modules (`856` test files):
+
+| Target / Scenario | Selected Tests | Time / Selectivity | Behavior |
+|:---|:---|:---|:---|
+| **N3MO: Docs edit (`README.md`)** | `0 / 8` files | `0.01s` (**`-99.9%` vs `9.16s` full**) | Skips tests on non-code diffs |
+| **N3MO: Core resolver edit (`resolve_calls.py`)** | `5 / 8` files | `7.10s` (**`-22.4%`**) | Runs affected unit + integration tests |
+| **N3MO: `setup.py` / Alembic migration edits** | `8 / 8` files | Full suite | Safe `full_suite_recommended=True` fallback |
+| **Django: `django/middleware/common.py`** | `20 / 856` files (`14` test apps) | **2.3%** of suite | Only middleware & coupled test apps |
+| **Django: `django/core/cache/backends/locmem.py`** | `46 / 856` files (`31` test apps) | **5.4%** of suite | Scoped cache + consumer test apps |
+| **Django: `django/views/generic/base.py`** | `71 / 856` files (`40` test apps) | **8.3%** of suite | Generic views + admin/view consumers |
+
+### Running the Benchmarks
 
 ```bash
 python benchmarks/benchmark_indexing.py
+python benchmarks/benchmark_test_selection.py
 ```
+
+
+---
+
+## ⚠️ Limitations
+
+Honest boundaries of static AST analysis in N3MO today:
+
+1. **Dynamic dispatch is not tracked:** Roughly `58%` of runtime calls observed in Django (`getattr`, signal/callback registries, decorators, ORM QuerySet chaining, and untyped `obj.method()` receivers) cannot be resolved without runtime tracing or full-program type inference. N3MO intentionally prioritizes **`94%+` precision** over guessing edges globally.
+2. **Python-first depth:** Python has dedicated import, inheritance (MRO), `super()`, `self.attr`, and parameter-annotation resolution. JS/TS and Java have partial call resolution; the other Tree-sitter grammars are currently best suited for symbol inventory and direct file/local calls rather than full cross-module blast radius.
+3. **Static test selection (`--tests-only`):** Maps diffs via production blast radius, test imports, helper modules under `tests/`, and `mock.patch` strings, with automatic full-suite fallback on `conftest.py`, `setup.py`, `pyproject.toml`, `requirements*.txt`, migrations, and workflow changes. Implicit runtime plugin discovery or fixture hooks outside those trigger files are not tracked statically.
 
 
 ---
@@ -501,7 +547,7 @@ The project is currently stable, actively maintained, and ready for production u
 Map the code skeleton (AST) before adding AI analysis. A correct graph is worth more than a smart but wrong one.
 
 **2. Database as source of truth**
-All state lives in PostgreSQL, eliminating in-memory complexity and enabling graph queries that application-level traversal cannot match.
+All graph state lives in SQLite (default, zero-Docker at `.n3mo/n3mo.db`) or PostgreSQL, enabling recursive CTE graph queries without keeping an application-level graph in memory.
 
 **3. Correctness over speed**
 The parser must handle syntax errors gracefully without corrupting the graph. A fast indexer that silently drops symbols is worse than a slow one that gets everything right.
@@ -548,7 +594,7 @@ N3MO is **open source under [AGPL-3.0](LICENSE)** with commercial licensing avai
 * ✅ **Free for individuals, open source, and internal company use** — run CLI queries, `n3mo diff`, local SQLite indexing, and local MCP inside your team with zero obligation to open-source your own codebase.
 * 💳 **Commercial License Required ([n3mo.shop](https://n3mo.shop))** — embedding N3MO in proprietary products/devtools without AGPL-3.0, offering hosted multi-tenant services, or enterprise VPC/air-gapped support & SLAs.
 
-See [LICENSE](LICENSE) and [COMMERCIAL.md](COMMERCIAL.md) for full details.
+See [LICENSE](LICENSE), [COMMERCIAL.md](COMMERCIAL.md), and [CHANGELOG.md](CHANGELOG.md) (which includes the full license history from v1.x to v2.x).
 
 
 ---

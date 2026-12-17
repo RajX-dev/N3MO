@@ -5,6 +5,7 @@
 # You may obtain a copy of the License at
 # https://www.gnu.org/licenses/agpl-3.0.html
 
+import ast
 import os
 import re
 import logging
@@ -13,7 +14,7 @@ import urllib.request
 import urllib.error
 import json
 
-from n3mo.core.crawler import crawl_directory
+from n3mo.core.crawler import crawl_directory, crawl_test_files, is_test_or_mock_file
 from n3mo.core.database import get_connection, release_connection
 from n3mo.core.graph_queries import (
     fetch_blast_radius_rows,
@@ -21,6 +22,7 @@ from n3mo.core.graph_queries import (
     fetch_changed_file_symbols,
     fetch_project_id,
 )
+from n3mo.core.resolve_imports import get_candidate_file_paths
 
 logger = logging.getLogger("n3mo.core_engine")
 
@@ -860,6 +862,290 @@ def format_impact_markdown(
     return markdown
 
 
+_NON_CODE_EXTENSIONS = {
+    ".md", ".rst", ".txt", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
+    ".ico", ".pdf", ".mp4", ".csv",
+}
+_GLOBAL_TEST_TRIGGER_NAMES = {
+    "conftest.py", "pytest.ini", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
+}
+_GENERIC_SYM_NAMES = {
+    "main", "get", "set", "run", "init", "setup", "close", "read", "write",
+    "open", "load", "save", "delete", "update", "create", "list", "check",
+    "test", "helper", "utils", "clean", "start", "stop", "build", "parse",
+}
+
+
+def _file_to_module_candidates(file_path: str) -> set[str]:
+    """Convert a relative source path like ``n3mo/core/db.py`` into module names."""
+    norm = file_path.replace("\\", "/").lstrip("./")
+    if norm.endswith(".py"):
+        mod = norm[:-3].replace("/", ".")
+        if mod.endswith(".__init__"):
+            mod = mod[: -len(".__init__")]
+        cands = {mod}
+        # Also support src-layout or nested package roots (strip leading dir if >=2 parts)
+        parts = mod.split(".")
+        if len(parts) > 1:
+            cands.add(".".join(parts[1:]))
+        return {c for c in cands if c}
+    stem = os.path.splitext(norm)[0]
+    return {stem, stem.replace("/", "."), os.path.basename(stem)}
+
+
+def _extract_test_dependencies(repo_dir: str, rel_path: str) -> tuple[set[str], set[str], set[str]]:
+    """Return ``(imported_files_or_modules, referenced_identifiers, string_literals)`` for a test file."""
+    full_path = os.path.join(repo_dir, rel_path)
+    try:
+        with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+    except OSError:
+        return set(), set(), set()
+
+    imported_refs: set[str] = set()
+    identifiers: set[str] = set()
+    strings: set[str] = set()
+
+    if rel_path.endswith(".py"):
+        try:
+            tree = ast.parse(content, filename=rel_path)
+        except SyntaxError:
+            tree = None
+        if tree is not None:
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        imported_refs.add(alias.name)
+                        for cand in get_candidate_file_paths(rel_path, alias.name):
+                            imported_refs.add(cand)
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or "."
+                    imported_refs.add(mod)
+                    for cand in get_candidate_file_paths(rel_path, mod):
+                        imported_refs.add(cand)
+                    for alias in node.names:
+                        if alias.name != "*":
+                            submod = f"{mod}.{alias.name}" if mod != "." else f".{alias.name}"
+                            imported_refs.add(submod)
+                            for cand in get_candidate_file_paths(rel_path, submod):
+                                imported_refs.add(cand)
+                            identifiers.add(alias.name)
+                elif isinstance(node, ast.Name):
+                    identifiers.add(node.id)
+                elif isinstance(node, ast.Attribute):
+                    identifiers.add(node.attr)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if 2 <= len(node.value) <= 200:
+                        strings.add(node.value)
+            return imported_refs, identifiers, strings
+
+    # Generic fallback for JS/TS/Go/Ruby/Kotlin tests
+    for match in re.finditer(r"""(?:from|import|require\()\s*['"]([^'"]+)['"]""", content):
+        mod = match.group(1)
+        imported_refs.add(mod)
+        for cand in get_candidate_file_paths(rel_path, mod):
+            imported_refs.add(cand)
+    identifiers.update(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]{2,}\b", content))
+    return imported_refs, identifiers, strings
+
+
+def select_impacted_tests(
+    repo_dir: str,
+    merged_impacts: dict,
+    changed_files: list[str] | None = None,
+) -> dict:
+    """Select runnable test files impacted by *changed_files* and *merged_impacts*.
+
+    Returns ``{"selected": [...], "total_tests": int, "full_suite_recommended": bool, "reasons": {...}}``.
+    """
+    if not repo_dir or not os.path.isdir(repo_dir):
+        return {"selected": [], "total_tests": 0, "full_suite_recommended": False, "reasons": {}}
+
+    crawled_abs = crawl_test_files(repo_dir)
+    all_crawled_rel = sorted({os.path.relpath(p, repo_dir).replace("\\", "/") for p in crawled_abs})
+    runnable_tests = [
+        p for p in all_crawled_rel
+        if is_test_or_mock_file(os.path.basename(p))
+    ]
+    if not runnable_tests:
+        runnable_tests = all_crawled_rel
+
+    norm_changed = [f.replace("\\", "/").lstrip("./") for f in (changed_files or []) if f]
+    if not norm_changed:
+        return {
+            "selected": [],
+            "total_tests": len(runnable_tests),
+            "full_suite_recommended": False,
+            "reasons": {},
+        }
+
+    # If only documentation/media files changed, 0 tests are needed
+    has_code_or_config = any(
+        os.path.splitext(f)[1].lower() not in _NON_CODE_EXTENSIONS
+        and os.path.basename(f).upper() not in {"LICENSE", "NOTICE"}
+        for f in norm_changed
+    )
+    if not has_code_or_config:
+        return {
+            "selected": [],
+            "total_tests": len(runnable_tests),
+            "full_suite_recommended": False,
+            "reasons": {},
+        }
+
+    # Safe fallback: global fixture/packaging/schema/workflow edits affect the full test suite
+    global_triggers = []
+    for f in norm_changed:
+        base = os.path.basename(f).lower()
+        if (
+            base in _GLOBAL_TEST_TRIGGER_NAMES
+            or (base.startswith("requirements") and base.endswith(".txt"))
+            or f.startswith(".github/workflows/")
+            or "/db/migrations/" in f
+            or base.startswith("schema") and base.endswith(".sql")
+        ):
+            global_triggers.append(f)
+
+    if global_triggers:
+        return {
+            "selected": list(runnable_tests),
+            "total_tests": len(runnable_tests),
+            "full_suite_recommended": True,
+            "reasons": {t: [f"global_trigger:{global_triggers[0]}"] for t in runnable_tests},
+        }
+
+    # Build impacted file, module, and symbol sets from diff + transitive blast radius
+    impacted_files: set[str] = set()
+    impacted_modules: set[str] = set()
+    impacted_symbols: set[str] = set()
+
+    for f in norm_changed:
+        if not _is_test_file(f):
+            impacted_files.add(f)
+            impacted_modules.update(_file_to_module_candidates(f))
+
+    for data in merged_impacts.values():
+        fp = (data.get("file_path") or "").replace("\\", "/").lstrip("./")
+        sname = data.get("name") or ""
+        if fp and not _is_test_file(fp):
+            impacted_files.add(fp)
+            impacted_modules.update(_file_to_module_candidates(fp))
+        if sname and sname not in _GENERIC_SYM_NAMES and len(sname) >= 4:
+            impacted_symbols.add(sname)
+        for c in data.get("callers", []):
+            cfp = (c.get("file_path") or "").replace("\\", "/").lstrip("./")
+            cname = c.get("source") or ""
+            if cfp and not _is_test_file(cfp):
+                impacted_files.add(cfp)
+                impacted_modules.update(_file_to_module_candidates(cfp))
+            if cname and cname not in _GENERIC_SYM_NAMES and len(cname) >= 4:
+                impacted_symbols.add(cname)
+
+    reasons: dict[str, list[str]] = {}
+    selected_set: set[str] = set()
+
+    for f in norm_changed:
+        if f in runnable_tests or (_is_test_file(f) and os.path.isfile(os.path.join(repo_dir, f))):
+            if f in runnable_tests:
+                selected_set.add(f)
+                reasons.setdefault(f, []).append("modified_test_file")
+            else:
+                impacted_files.add(f)
+                impacted_modules.update(_file_to_module_candidates(f))
+
+    # Extract dependencies for all files under test roots (including test helper modules)
+    deps_by_file: dict[str, tuple[set[str], set[str], set[str]]] = {}
+    for rel in all_crawled_rel:
+        deps_by_file[rel] = _extract_test_dependencies(repo_dir, rel)
+
+    # Propagate from impacted prod files -> test helper modules -> runnable tests (up to 2 hops)
+    affected_test_helpers: set[str] = set()
+    for rel, (imp_refs, idents, lits) in deps_by_file.items():
+        if rel in runnable_tests:
+            continue
+        if (imp_refs & impacted_files) or (imp_refs & impacted_modules):
+            affected_test_helpers.add(rel)
+
+    all_target_files = impacted_files | affected_test_helpers
+    all_target_mods = set(impacted_modules)
+    for h in affected_test_helpers:
+        all_target_mods.update(_file_to_module_candidates(h))
+
+    dispatch_needles: dict[str, list[str]] = {
+        "cmd_diff": ["diff"],
+        "cmd_impact": ["impact"],
+        "handle_call_tool": ["handle_call_tool", "n3mo_diff_impact", "n3mo_get_blast_radius"],
+    }
+
+    _GENERIC_SYM_NAMES_LOCAL = _GENERIC_SYM_NAMES | {
+        "view", "post", "head", "options", "dispatch", "render", "clear",
+        "lock", "incr", "decr", "touch", "keys", "items", "values", "copy",
+        "call", "name", "info", "data", "error", "status", "result", "fetch",
+    }
+    impacted_symbols = {
+        s for s in impacted_symbols if s.lower() not in _GENERIC_SYM_NAMES_LOCAL
+    }
+    specific_symbols = {s for s in impacted_symbols if len(s) >= 8 or "_" in s}
+    impacted_pkg_roots = {m.split(".")[0] for m in impacted_modules if "." in m}
+
+    for test_rel in runnable_tests:
+        imp_refs, idents, lits = deps_by_file.get(test_rel, (set(), set(), set()))
+        hit_reasons: list[str] = []
+
+        file_hits = imp_refs & all_target_files
+        if file_hits:
+            hit_reasons.append(f"imports:{sorted(file_hits)[0]}")
+
+        mod_hits = imp_refs & all_target_mods
+        if mod_hits and not file_hits:
+            hit_reasons.append(f"imports_mod:{sorted(mod_hits)[0]}")
+
+        # Check mock.patch("pkg.mod.sym") dotted string literals
+        if not hit_reasons:
+            dotted_mods = {m for m in all_target_mods if "." in m}
+            for lit in lits:
+                if "." in lit and any(mod in lit for mod in dotted_mods):
+                    hit_reasons.append(f"string_ref:{lit[:40]}")
+                    break
+
+        if not hit_reasons:
+            # Match distinctive symbol names when the test touches the same top-level package (or single-file repo)
+            shares_pkg = not impacted_pkg_roots or any(
+                any(ref == r or ref.startswith(r + ".") or ref.startswith(r + "/") for r in impacted_pkg_roots)
+                for ref in imp_refs
+            )
+            if shares_pkg:
+                sym_hits = idents & specific_symbols
+                if sym_hits:
+                    hit_reasons.append(f"symbol:{sorted(sym_hits)[0]}")
+
+        if not hit_reasons:
+            for sym, needles in dispatch_needles.items():
+                if sym in impacted_symbols and any(n in lits for n in needles):
+                    hit_reasons.append(f"dispatch:{sym}")
+                    break
+
+        if hit_reasons:
+            selected_set.add(test_rel)
+            reasons.setdefault(test_rel, []).extend(hit_reasons)
+
+    # Also catch explicit AST caller edges into test files present in merged_impacts
+    for data in merged_impacts.values():
+        for c in data.get("callers", []):
+            cfp = (c.get("file_path") or "").replace("\\", "/").lstrip("./")
+            if cfp in runnable_tests:
+                selected_set.add(cfp)
+                reasons.setdefault(cfp, []).append("ast_caller")
+
+    selected_sorted = sorted(selected_set)
+    return {
+        "selected": selected_sorted,
+        "total_tests": len(runnable_tests),
+        "full_suite_recommended": False,
+        "reasons": {k: sorted(set(v)) for k, v in reasons.items()},
+    }
+
+
 def build_diff_impact_report(
     merged_impacts: dict,
     repo_name: str,
@@ -868,6 +1154,7 @@ def build_diff_impact_report(
     changed_files: list[str] | None = None,
     total_lines: int = 0,
     backend: str = "sqlite",
+    repo_dir: str = "",
 ) -> dict:
     """Build canonical N3MO v1 JSON report for CLI, GitHub Action, MCP, and API v1."""
     sorted_symbols = sorted(
@@ -901,6 +1188,8 @@ def build_diff_impact_report(
             }
         )
 
+    test_selection = select_impacted_tests(repo_dir, merged_impacts, changed_files)
+
     return {
         "schema_version": "1.0",
         "backend": backend,
@@ -915,11 +1204,12 @@ def build_diff_impact_report(
             "impacted_files": sorted(unique_impacted_files),
         },
         "symbols": symbol_entries,
-        "impacted_tests": [],
+        "impacted_tests": test_selection["selected"],
+        "test_selection": test_selection,
         "contract_breaks": [],
         "verification": {"status": "not_run", "checks": []},
         "mermaid": generate_mermaid_graph(merged_impacts),
-        "markdown": format_impact_markdown(merged_impacts, repo_name, 0, total_lines),
+        "markdown": format_impact_markdown(merged_impacts, repo_name, 0, total_lines, repo_dir=repo_dir),
     }
 
 

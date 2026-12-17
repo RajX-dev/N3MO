@@ -495,7 +495,9 @@ if Server is not None:
                         )
 
                         merged = merge_impacts(base_impacts, head_impacts)
-                        report = format_impact_markdown(merged, os.path.basename(project_path), 0, 0)
+                        report = format_impact_markdown(
+                            merged, os.path.basename(project_path), 0, 0, repo_dir=project_path
+                        )
                         return [types.TextContent(type="text", text=report)]
 
                 except Exception as e:

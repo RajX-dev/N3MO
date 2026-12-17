@@ -6,12 +6,12 @@
     "url": "https://github.com/RajX-dev/N3MO",
     "source": "github"
   },
-  "version": "2.0.3",
+  "version": "2.0.4",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "n3mo",
-      "version": "2.0.3",
+      "version": "2.0.4",
       "transport": {
         "type": "stdio"
       }

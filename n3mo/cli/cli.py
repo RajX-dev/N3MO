@@ -304,6 +304,7 @@ def cmd_diff(args):
     backend_override = _backend_from_args(args)
     active_backend = get_db_backend(backend_override)
     output_format = getattr(args, "format", "text")
+    tests_only = bool(getattr(args, "tests_only", False))
     base_ref = getattr(args, "base_ref", "main")
     head_ref = getattr(args, "head", "HEAD")
     depth = getattr(args, "depth", 3)
@@ -350,8 +351,12 @@ def cmd_diff(args):
                 head_ref=head_ref,
                 changed_files=[],
                 backend=active_backend,
+                repo_dir=target_dir,
             )
-            if output_format == "json":
+            if tests_only:
+                if output_format == "json":
+                    print(json.dumps({"impacted_tests": [], "test_selection": empty_report["test_selection"]}, indent=2))
+            elif output_format == "json":
                 print(json.dumps(empty_report, indent=2))
             elif output_format == "markdown":
                 print(empty_report["markdown"])
@@ -385,20 +390,32 @@ def cmd_diff(args):
             head_ref=head_ref,
             changed_files=changed_files,
             backend=active_backend,
+            repo_dir=target_dir,
         )
 
-        if output_format == "json":
+        if tests_only:
+            if output_format == "json":
+                print(json.dumps({
+                    "impacted_tests": report["impacted_tests"],
+                    "test_selection": report["test_selection"],
+                }, indent=2))
+            else:
+                for tpath in report["impacted_tests"]:
+                    print(tpath)
+        elif output_format == "json":
             print(json.dumps(report, indent=2))
         elif output_format == "markdown":
-            print(format_impact_markdown(merged, os.path.basename(target_dir), 0, 0))
+            print(format_impact_markdown(merged, os.path.basename(target_dir), 0, 0, repo_dir=target_dir))
         else:
             W = 64
             print()
             print(f"{BG_DARK}{CYAN}{BOLD}  N3MO  {R}{GRAY}  ◈  diff impact ({base_ref}..{head_ref}){R}")
             print(f"{GRAY}  {'─' * W}{R}")
+            sel = report.get("test_selection", {})
             print(f"  Changed symbols: {WHITE}{report['summary']['changed_symbols']}{R}  "
                   f"Direct callers: {AMBER}{report['summary']['direct_callers']}{R}  "
-                  f"Total impacted: {RED}{report['summary']['total_impacted_callers']}{R}")
+                  f"Total impacted: {RED}{report['summary']['total_impacted_callers']}{R}  "
+                  f"Tests: {CYAN}{len(report['impacted_tests'])}/{sel.get('total_tests', 0)}{R}")
             for sym in report["symbols"]:
                 print(f"\n  {AMBER}◉{R} {BOLD}{sym['name']}{R} ({sym['status']})  {GRAY}{sym['file_path']}:{sym['line']}{R}")
                 if not sym["callers"]:
@@ -406,6 +423,13 @@ def cmd_diff(args):
                 for c in sym["callers"]:
                     marker = f"{RED}▸{R}" if c["depth"] == 1 else f"{BLUE}╰─▸{R}"
                     print(f"    {marker} {c['source']} {GRAY}{c['file_path']}:{c.get('line', 0)} (depth {c['depth']}){R}")
+            if report["impacted_tests"]:
+                note = " (full suite recommended due to shared config/fixture edit)" if sel.get("full_suite_recommended") else ""
+                print(f"\n  {CYAN}▶{R} {BOLD}Selected Tests ({len(report['impacted_tests'])}/{sel.get('total_tests', 0)}){R}{GRAY}{note}{R}")
+                for tpath in report["impacted_tests"][:12]:
+                    print(f"    • {tpath}")
+                if len(report["impacted_tests"]) > 12:
+                    print(f"    {GRAY}...and {len(report['impacted_tests']) - 12} more{R}")
             print()
 
 
@@ -688,6 +712,7 @@ def main():
     parser_diff.add_argument('--depth', type=int, default=3, help="Blast radius depth (default: 3)")
     parser_diff.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
     parser_diff.add_argument('--format', choices=['text', 'json', 'markdown'], default='text', help="Output format")
+    parser_diff.add_argument('--tests-only', action='store_true', help="Print only impacted test file paths (for CI test selection)")
     parser_diff.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
     parser_diff.set_defaults(func=cmd_diff)
 

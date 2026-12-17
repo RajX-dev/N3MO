@@ -13,7 +13,14 @@ IGNORED_DIRS = {
     ".venv", "venv", "env", ".idea", ".vscode",
     "tests", "test", "__tests__", "spec", "specs", "mock", "mocks",
     "benchmark", "benchmarks", "example", "examples", "sample", "samples",
-    "fixtures", "fixture", "testing", "tmp", "temp"
+    "fixtures", "fixture", "testing", "tmp", "temp", "vendor",
+}
+
+NON_TEST_IGNORED_DIRS = {
+    "node_modules", ".git", ".n3mo", "dist", "build", "__pycache__",
+    ".venv", "venv", "env", ".idea", ".vscode", "vendor", "tmp", "temp",
+    "benchmark", "benchmarks", "n3mo_workspaces", "scratch",
+    "example", "examples", "sample", "samples", "fixtures", "fixture",
 }
 
 def is_test_or_mock_file(filename: str) -> bool:
@@ -124,6 +131,9 @@ def crawl_repo(repo_path: str):
         dirs[:] = [d for d in dirs if d.lower() not in IGNORED_DIRS]
 
         for filename in filenames:
+            if filename.lower().endswith((".min.js", ".min.mjs", ".bundle.js")):
+                continue
+
             # Skip test or mock files
             if is_test_or_mock_file(filename):
                 continue
@@ -133,9 +143,30 @@ def crawl_repo(repo_path: str):
                 continue
 
             full_path = os.path.join(root, filename)
-            files.append(full_path) 
+            files.append(full_path)
 
     return files
+
+
+def crawl_test_files(repo_path: str) -> list[str]:
+    """Return paths to test files under *repo_path* (excluding build/venv/vendor dirs)."""
+    test_dirs = {"tests", "test", "__tests__", "spec", "specs"}
+    test_files: list[str] = []
+
+    for root, dirs, filenames in os.walk(repo_path):
+        dirs[:] = [d for d in dirs if d.lower() not in NON_TEST_IGNORED_DIRS]
+        rel_root = os.path.relpath(root, repo_path).replace("\\", "/")
+        in_test_dir = any(part.lower() in test_dirs for part in rel_root.split("/") if part and part != ".")
+
+        for filename in filenames:
+            if filename.lower().endswith((".min.js", ".min.mjs", ".bundle.js")):
+                continue
+            if not detect_language(filename):
+                continue
+            if in_test_dir or is_test_or_mock_file(filename):
+                test_files.append(os.path.join(root, filename))
+
+    return test_files
 
 # Wrapper function to match what run_indexer.py expects
 def crawl_directory(repo_path):
