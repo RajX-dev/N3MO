@@ -14,8 +14,14 @@ import urllib.request
 import urllib.error
 import json
 
+from n3mo.core.coverage_ingestor import ranges_intersect
 from n3mo.core.crawler import crawl_directory, crawl_test_files, is_test_or_mock_file
-from n3mo.core.database import get_connection, release_connection
+from n3mo.core.database import (
+    fetch_test_coverage_for_files,
+    get_connection,
+    project_has_test_coverage,
+    release_connection,
+)
 from n3mo.core.graph_queries import (
     fetch_blast_radius_rows,
     fetch_call_sites,
@@ -953,13 +959,28 @@ def select_impacted_tests(
     repo_dir: str,
     merged_impacts: dict,
     changed_files: list[str] | None = None,
+    *,
+    project_id: str | None = None,
+    base_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    head_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    added_files: set[str] | None = None,
+    mode: str = "balanced",
 ) -> dict:
     """Select runnable test files impacted by *changed_files* and *merged_impacts*.
 
-    Returns ``{"selected": [...], "total_tests": int, "full_suite_recommended": bool, "reasons": {...}}``.
+    Combines static AST/MRO blast radius, test imports, helper propagation, and
+    ingested ``.coverage`` dynamic line-to-test mappings (when available).
     """
+    norm_mode = mode if mode in {"fast", "balanced", "strict"} else "balanced"
     if not repo_dir or not os.path.isdir(repo_dir):
-        return {"selected": [], "total_tests": 0, "full_suite_recommended": False, "reasons": {}}
+        return {
+            "selected": [],
+            "total_tests": 0,
+            "full_suite_recommended": False,
+            "coverage_backed": False,
+            "mode": norm_mode,
+            "reasons": {},
+        }
 
     crawled_abs = crawl_test_files(repo_dir)
     all_crawled_rel = sorted({os.path.relpath(p, repo_dir).replace("\\", "/") for p in crawled_abs})
@@ -969,6 +990,7 @@ def select_impacted_tests(
     ]
     if not runnable_tests:
         runnable_tests = all_crawled_rel
+    runnable_set = set(runnable_tests)
 
     norm_changed = [f.replace("\\", "/").lstrip("./") for f in (changed_files or []) if f]
     if not norm_changed:
@@ -976,6 +998,8 @@ def select_impacted_tests(
             "selected": [],
             "total_tests": len(runnable_tests),
             "full_suite_recommended": False,
+            "coverage_backed": False,
+            "mode": norm_mode,
             "reasons": {},
         }
 
@@ -990,6 +1014,8 @@ def select_impacted_tests(
             "selected": [],
             "total_tests": len(runnable_tests),
             "full_suite_recommended": False,
+            "coverage_backed": False,
+            "mode": norm_mode,
             "reasons": {},
         }
 
@@ -1011,6 +1037,8 @@ def select_impacted_tests(
             "selected": list(runnable_tests),
             "total_tests": len(runnable_tests),
             "full_suite_recommended": True,
+            "coverage_backed": False,
+            "mode": norm_mode,
             "reasons": {t: [f"global_trigger:{global_triggers[0]}"] for t in runnable_tests},
         }
 
@@ -1044,14 +1072,61 @@ def select_impacted_tests(
     reasons: dict[str, list[str]] = {}
     selected_set: set[str] = set()
 
+    norm_added = {f.replace("\\", "/").lstrip("./") for f in (added_files or set()) if f}
     for f in norm_changed:
-        if f in runnable_tests or (_is_test_file(f) and os.path.isfile(os.path.join(repo_dir, f))):
-            if f in runnable_tests:
+        if f in runnable_set or (_is_test_file(f) and os.path.isfile(os.path.join(repo_dir, f))):
+            if f in runnable_set:
                 selected_set.add(f)
-                reasons.setdefault(f, []).append("modified_test_file")
+                reasons.setdefault(f, []).append("added_test_file" if f in norm_added else "modified_test_file")
             else:
                 impacted_files.add(f)
                 impacted_modules.update(_file_to_module_candidates(f))
+
+    # Dynamic .coverage context intersection (when ingested for this project)
+    coverage_backed = False
+    if project_id:
+        try:
+            coverage_backed = project_has_test_coverage(project_id)
+        except Exception:
+            coverage_backed = False
+
+    if coverage_backed and project_id:
+        query_ranges_by_file: dict[str, list[tuple[int, int]]] = {}
+        for f in impacted_files:
+            file_ranges: list[tuple[int, int]] = []
+            if base_ranges and f in base_ranges:
+                file_ranges.extend(base_ranges[f])
+            if head_ranges and f in head_ranges:
+                file_ranges.extend(head_ranges[f])
+            query_ranges_by_file[f] = file_ranges
+
+        for data in merged_impacts.values():
+            fp = (data.get("file_path") or "").replace("\\", "/").lstrip("./")
+            ln = int(data.get("line") or 0)
+            if fp and not _is_test_file(fp) and ln > 0:
+                query_ranges_by_file.setdefault(fp, []).append((ln, ln + 5))
+            for c in data.get("callers", []):
+                cfp = (c.get("file_path") or "").replace("\\", "/").lstrip("./")
+                if not cfp or _is_test_file(cfp):
+                    continue
+                c_lines = c.get("lines") or ([c["line"]] if c.get("line") else [])
+                for cln in c_lines:
+                    if cln:
+                        query_ranges_by_file.setdefault(cfp, []).append((int(cln), int(cln)))
+
+        cov_rows = fetch_test_coverage_for_files(project_id, list(query_ranges_by_file.keys()))
+        for src_file, cov_test_file, _node, lines_json in cov_rows:
+            norm_test = cov_test_file.replace("\\", "/").lstrip("./")
+            if norm_test not in runnable_set:
+                continue
+            try:
+                cov_ranges = json.loads(lines_json)
+            except Exception:
+                continue
+            q_ranges = query_ranges_by_file.get(src_file) or [(1, 10_000_000)]
+            if ranges_intersect(cov_ranges, q_ranges, pad=2):
+                selected_set.add(norm_test)
+                reasons.setdefault(norm_test, []).append(f"coverage:{src_file}")
 
     # Extract dependencies for all files under test roots (including test helper modules)
     deps_by_file: dict[str, tuple[set[str], set[str], set[str]]] = {}
@@ -1088,6 +1163,9 @@ def select_impacted_tests(
     specific_symbols = {s for s in impacted_symbols if len(s) >= 8 or "_" in s}
     impacted_pkg_roots = {m.split(".")[0] for m in impacted_modules if "." in m}
 
+    has_sig_break = any(d.get("change_kind") == "signature" for d in merged_impacts.values())
+    narrow_fast = norm_mode == "fast" and coverage_backed
+
     for test_rel in runnable_tests:
         imp_refs, idents, lits = deps_by_file.get(test_rel, (set(), set(), set()))
         hit_reasons: list[str] = []
@@ -1100,30 +1178,38 @@ def select_impacted_tests(
         if mod_hits and not file_hits:
             hit_reasons.append(f"imports_mod:{sorted(mod_hits)[0]}")
 
-        # Check mock.patch("pkg.mod.sym") dotted string literals
-        if not hit_reasons:
-            dotted_mods = {m for m in all_target_mods if "." in m}
-            for lit in lits:
-                if "." in lit and any(mod in lit for mod in dotted_mods):
-                    hit_reasons.append(f"string_ref:{lit[:40]}")
-                    break
+        if not narrow_fast:
+            # Check mock.patch("pkg.mod.sym") dotted string literals
+            if not hit_reasons:
+                dotted_mods = {m for m in all_target_mods if "." in m}
+                for lit in lits:
+                    if "." in lit and any(mod in lit for mod in dotted_mods):
+                        hit_reasons.append(f"string_ref:{lit[:40]}")
+                        break
 
-        if not hit_reasons:
-            # Match distinctive symbol names when the test touches the same top-level package (or single-file repo)
-            shares_pkg = not impacted_pkg_roots or any(
+            if not hit_reasons:
+                # Match distinctive symbol names when the test touches the same top-level package
+                shares_pkg = not impacted_pkg_roots or any(
+                    any(ref == r or ref.startswith(r + ".") or ref.startswith(r + "/") for r in impacted_pkg_roots)
+                    for ref in imp_refs
+                )
+                if shares_pkg:
+                    sym_hits = idents & specific_symbols
+                    if sym_hits:
+                        hit_reasons.append(f"symbol:{sorted(sym_hits)[0]}")
+
+            if not hit_reasons:
+                for sym, needles in dispatch_needles.items():
+                    if sym in impacted_symbols and any(n in lits for n in needles):
+                        hit_reasons.append(f"dispatch:{sym}")
+                        break
+
+        if not hit_reasons and norm_mode == "strict" and has_sig_break and impacted_pkg_roots:
+            if any(
                 any(ref == r or ref.startswith(r + ".") or ref.startswith(r + "/") for r in impacted_pkg_roots)
                 for ref in imp_refs
-            )
-            if shares_pkg:
-                sym_hits = idents & specific_symbols
-                if sym_hits:
-                    hit_reasons.append(f"symbol:{sorted(sym_hits)[0]}")
-
-        if not hit_reasons:
-            for sym, needles in dispatch_needles.items():
-                if sym in impacted_symbols and any(n in lits for n in needles):
-                    hit_reasons.append(f"dispatch:{sym}")
-                    break
+            ):
+                hit_reasons.append("strict_signature_pkg")
 
         if hit_reasons:
             selected_set.add(test_rel)
@@ -1133,7 +1219,7 @@ def select_impacted_tests(
     for data in merged_impacts.values():
         for c in data.get("callers", []):
             cfp = (c.get("file_path") or "").replace("\\", "/").lstrip("./")
-            if cfp in runnable_tests:
+            if cfp in runnable_set:
                 selected_set.add(cfp)
                 reasons.setdefault(cfp, []).append("ast_caller")
 
@@ -1142,6 +1228,8 @@ def select_impacted_tests(
         "selected": selected_sorted,
         "total_tests": len(runnable_tests),
         "full_suite_recommended": False,
+        "coverage_backed": coverage_backed,
+        "mode": norm_mode,
         "reasons": {k: sorted(set(v)) for k, v in reasons.items()},
     }
 
@@ -1155,6 +1243,12 @@ def build_diff_impact_report(
     total_lines: int = 0,
     backend: str = "sqlite",
     repo_dir: str = "",
+    *,
+    project_id: str | None = None,
+    base_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    head_ranges: dict[str, list[tuple[int, int]]] | None = None,
+    added_files: set[str] | None = None,
+    selection_mode: str = "balanced",
 ) -> dict:
     """Build canonical N3MO v1 JSON report for CLI, GitHub Action, MCP, and API v1."""
     sorted_symbols = sorted(
@@ -1188,7 +1282,16 @@ def build_diff_impact_report(
             }
         )
 
-    test_selection = select_impacted_tests(repo_dir, merged_impacts, changed_files)
+    test_selection = select_impacted_tests(
+        repo_dir,
+        merged_impacts,
+        changed_files,
+        project_id=project_id,
+        base_ranges=base_ranges,
+        head_ranges=head_ranges,
+        added_files=added_files,
+        mode=selection_mode,
+    )
 
     return {
         "schema_version": "1.0",

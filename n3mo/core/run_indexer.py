@@ -335,6 +335,8 @@ def run_indexer_for_path(
     backend: str | None = None,
     quiet: bool = False,
     in_process: bool = False,
+    enable_jedi: bool | None = None,
+    cov_file: str | None = None,
 ):
     from n3mo.core.database import (
         get_connection,
@@ -511,7 +513,15 @@ def run_indexer_for_path(
             logger.info("🔗 resolving imports...")
             resolve_import_links(project_id)
             logger.info("🔗 resolving calls...")
-            resolve_call_links(project_id)
+            resolve_call_links(project_id, enable_jedi=enable_jedi)
+
+            if cov_file:
+                from n3mo.core.coverage_ingestor import ingest_coverage_file
+                cov_stats = ingest_coverage_file(target_dir, cov_file=cov_file, backend=active_backend)
+                logger.info(
+                    f"🧪 Ingested {cov_stats['rows_written']} coverage links "
+                    f"({cov_stats['source_files']} source files → {cov_stats['test_files']} tests)."
+                )
 
             logger.info("-" * 30)
             logger.info("✅ Indexing Complete!")

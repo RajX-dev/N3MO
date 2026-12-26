@@ -15,7 +15,7 @@ with open("README.md", "r", encoding="utf-8") as f:
 
 setup(
     name="n3mo",
-    version="2.0.4",
+    version="2.1.0",
     description="N3MO: The Impact Tracker",
     long_description=long_description,
     long_description_content_type="text/markdown",
@@ -32,6 +32,10 @@ setup(
         ],
     },
     install_requires=requirements,
+    extras_require={
+        "python": ["jedi>=0.19.0"],
+        "dev": ["pytest>=8.0", "ruff", "mypy"],
+    },
     entry_points={
         'console_scripts': [
             'n3mo=n3mo.cli.cli:main',

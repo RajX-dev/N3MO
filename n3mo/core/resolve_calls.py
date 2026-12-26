@@ -9,6 +9,8 @@ import ast
 from collections import defaultdict, deque
 import logging
 import os
+import time
+from typing import Any
 
 from n3mo.core.database import (
     bulk_update_call_resolutions,
@@ -106,8 +108,126 @@ def _extract_py_type_metadata(
     return class_bases, class_attr_types, fn_var_types
 
 
-def resolve_call_links(project_id: str) -> None:
-    """Resolve extracted calls against symbol definitions using scope, imports, and MRO."""
+_JEDI_SKIP_METHODS = {
+    "append", "extend", "insert", "pop", "remove", "clear", "sort", "reverse",
+    "copy", "keys", "values", "items", "setdefault", "strip", "lstrip", "rstrip",
+    "split", "rsplit", "splitlines", "join", "replace", "find", "rfind", "index",
+    "count", "encode", "decode", "lower", "upper", "title", "capitalize",
+    "startswith", "endswith", "format", "isdigit", "isalpha", "isalnum",
+    "info", "debug", "warning", "error", "exception", "critical",
+}
+
+
+def _resolve_calls_with_jedi(
+    repo_dir: str,
+    unresolved_py_calls: list[tuple[str, str, str, int]],
+    symbol_by_id: dict[str, dict],
+    symbols_by_file_name: dict[tuple[str, str], list[str]],
+    max_calls: int = 1200,
+    max_seconds: float = 15.0,
+) -> list[tuple[str, str, str]]:
+    """Optional post-pass resolving lowercase ``obj.method()`` calls via Jedi.
+
+    Bounded by *max_calls* and *max_seconds* so large repos cannot stall indexing.
+    Returns ``[(resolved_symbol_id, 'JEDI', call_id), ...]``.
+    """
+    if (
+        not repo_dir
+        or not os.path.isdir(repo_dir)
+        or not unresolved_py_calls
+        or os.getenv("N3MO_DISABLE_JEDI", "").strip() == "1"
+    ):
+        return []
+
+    try:
+        import jedi  # type: ignore[import-not-found]
+    except ImportError:
+        return []
+
+    repo_abs = os.path.abspath(repo_dir)
+    repo_norm = repo_abs.replace("\\", "/").rstrip("/") + "/"
+    try:
+        project = jedi.Project(path=repo_abs)
+    except Exception:
+        return []
+
+    scripts_cache: dict[str, tuple[Any, list[str]]] = {}
+    resolved: list[tuple[str, str, str]] = []
+    deadline = time.monotonic() + max_seconds
+
+    for call_id, caller_file, call_name, line_no in unresolved_py_calls[:max_calls]:
+        if time.monotonic() > deadline:
+            logger.info(f"🧠 Jedi time budget ({max_seconds:.0f}s) reached; keeping {len(resolved)} resolved edges.")
+            break
+        if not line_no or call_name.count(".") != 1:
+            continue
+        method_name = call_name.rsplit(".", 1)[-1]
+        if not method_name or method_name in _JEDI_SKIP_METHODS or "(" in call_name:
+            continue
+
+        cached = scripts_cache.get(caller_file)
+        if cached is None:
+            full_path = caller_file if os.path.isabs(caller_file) else os.path.join(repo_abs, caller_file)
+            if not os.path.isfile(full_path):
+                scripts_cache[caller_file] = (None, [])
+                continue
+            try:
+                with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                    src_text = f.read()
+                script = jedi.Script(code=src_text, path=full_path, project=project)
+                scripts_cache[caller_file] = (script, src_text.splitlines())
+            except Exception:
+                scripts_cache[caller_file] = (None, [])
+                continue
+            cached = scripts_cache[caller_file]
+
+        script, lines = cached
+        if script is None or line_no < 1 or line_no > len(lines):
+            continue
+
+        line_str = lines[line_no - 1]
+        col = line_str.find(call_name)
+        if col != -1:
+            col = col + len(call_name) - len(method_name)
+        else:
+            needle = f".{method_name}"
+            idx = line_str.find(needle)
+            if idx == -1:
+                continue
+            col = idx + 1
+
+        try:
+            defns = script.goto(line_no, col, follow_imports=True)
+        except Exception:
+            continue
+
+        for defn in defns:
+            mod_path = getattr(defn, "module_path", None)
+            defn_name = getattr(defn, "name", None)
+            if not mod_path or not defn_name:
+                continue
+            mod_norm = os.path.abspath(str(mod_path)).replace("\\", "/")
+            if not mod_norm.startswith(repo_norm):
+                continue
+            rel_tgt = mod_norm[len(repo_norm) :]
+            cands = symbols_by_file_name.get((rel_tgt, defn_name))
+            if not cands:
+                continue
+            tgt_id = cands[0]
+            if len(cands) > 1 and getattr(defn, "line", None):
+                defn_line = int(defn.line)
+                tgt_id = min(
+                    cands,
+                    key=lambda sid: abs((symbol_by_id[sid].get("start_line") or 0) - defn_line),
+                )
+            resolved.append((tgt_id, "JEDI", call_id))
+            break
+
+    return resolved
+
+
+def resolve_call_links(project_id: str, enable_jedi: bool | None = None) -> None:
+    """Resolve extracted calls against symbol definitions using scope, MRO, and optional Jedi."""
     logger.info("🔗 Linking function calls (Scope-Aware + MRO Strategy)...")
     conn = get_connection()
     try:
@@ -245,8 +365,9 @@ def resolve_call_links(project_id: str) -> None:
             )
             calls_rows = cur.fetchall()
 
-            resolved_calls: list[tuple[str, str]] = []
-            for call_id, src_sym_id, call_name, _line in calls_rows:
+            resolved_calls: list[tuple[str, str, str]] = []
+            unresolved_py_calls: list[tuple[str, str, str, int]] = []
+            for call_id, src_sym_id, call_name, line_no in calls_rows:
                 src_sym = symbol_by_id.get(src_sym_id)
                 if not src_sym:
                     continue
@@ -265,13 +386,23 @@ def resolve_call_links(project_id: str) -> None:
                     is_super_call = True
 
                 matched_id: str | None = None
+                confidence_tier = "DIRECT"
 
                 # --- STRATEGY A: Class & Inherited MRO Scope ---
                 if cls_id and "." not in norm_call_name:
                     if is_super_call:
                         matched_id = _lookup_member_mro(cls_id, norm_call_name, skip_self=True)
+                        if matched_id:
+                            confidence_tier = "INFERRED"
                     elif is_method_call:
-                        matched_id = _lookup_member_mro(cls_id, norm_call_name, skip_self=False)
+                        direct_member = symbols_by_class_member.get((cls_id, norm_call_name))
+                        if direct_member:
+                            matched_id = direct_member
+                            confidence_tier = "DIRECT"
+                        else:
+                            matched_id = _lookup_member_mro(cls_id, norm_call_name, skip_self=True)
+                            if matched_id:
+                                confidence_tier = "INFERRED"
                     elif not caller_file.endswith(".py"):
                         matched_id = symbols_by_class_member.get((cls_id, norm_call_name))
 
@@ -280,10 +411,13 @@ def resolve_call_links(project_id: str) -> None:
                     local_syms = symbols_by_file_name.get((caller_file, norm_call_name))
                     if local_syms:
                         matched_id = local_syms[0]
+                        confidence_tier = "DIRECT"
 
                 # --- STRATEGY C: Direct Imports ---
                 if not matched_id and not is_method_call and not is_super_call and "." not in norm_call_name:
                     matched_id = imports_by_alias.get((caller_file, norm_call_name))
+                    if matched_id:
+                        confidence_tier = "DIRECT"
 
                 # --- STRATEGY D: Qualified Imports, Class Methods & Typed Receivers ---
                 if not matched_id and "." in norm_call_name:
@@ -295,6 +429,7 @@ def resolve_call_links(project_id: str) -> None:
                                 cand_syms = symbols_by_file_name.get((candidate, suffix))
                                 if cand_syms:
                                     matched_id = cand_syms[0]
+                                    confidence_tier = "DIRECT"
                                     break
                             if matched_id:
                                 break
@@ -305,6 +440,8 @@ def resolve_call_links(project_id: str) -> None:
                         target_cls = _resolve_class_ref(caller_file, parts[0])
                         if target_cls:
                             matched_id = _lookup_member_mro(target_cls, parts[1])
+                            if matched_id:
+                                confidence_tier = "INFERRED"
 
                     if not matched_id and len(parts) == 2 and not is_super_call:
                         type_ref: str | None = None
@@ -322,12 +459,28 @@ def resolve_call_links(project_id: str) -> None:
                             target_cls = _resolve_class_ref(caller_file, type_ref)
                             if target_cls:
                                 matched_id = _lookup_member_mro(target_cls, parts[1])
+                                if matched_id:
+                                    confidence_tier = "INFERRED"
 
                 if matched_id:
-                    resolved_calls.append((matched_id, call_id))
+                    resolved_calls.append((matched_id, confidence_tier, call_id))
+                elif caller_file.endswith(".py") and "." in call_name and not is_method_call and not is_super_call:
+                    unresolved_py_calls.append((call_id, caller_file, call_name, line_no or 0))
+
+            use_jedi = (os.getenv("N3MO_ENABLE_JEDI", "").strip() == "1") if enable_jedi is None else enable_jedi
+            if use_jedi and unresolved_py_calls:
+                jedi_resolved = _resolve_calls_with_jedi(
+                    repo_dir, unresolved_py_calls, symbol_by_id, symbols_by_file_name
+                )
+                if jedi_resolved:
+                    resolved_calls.extend(jedi_resolved)
+                    logger.info(f"🧠 Resolved {len(jedi_resolved)} additional Python receiver calls via Jedi.")
 
             # 5. Write back to database in bulk (reset first so re-linking is idempotent)
-            cur.execute(f"UPDATE calls SET resolved_symbol_id = NULL WHERE project_id = {ph}", (project_id,))
+            cur.execute(
+                f"UPDATE calls SET resolved_symbol_id = NULL, confidence_tier = NULL WHERE project_id = {ph}",
+                (project_id,),
+            )
             if resolved_calls:
                 bulk_update_call_resolutions(cur, resolved_calls, is_sqlite)
                 conn.commit()

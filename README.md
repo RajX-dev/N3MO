@@ -207,13 +207,17 @@ n3mo impact my_function
 
 ### ⚡ Diff-Based Test Selection (CI)
 
-Turn your PR diff's blast radius directly into a `pytest` target list:
+Turn your PR diff's blast radius and runtime coverage directly into a `pytest` target list:
 
 ```bash
-# Run only the tests statically reachable from your PR diff
+# Optional: seed dynamic line-to-test mappings once from your main CI run
+pytest --cov=. --cov-context=test
+n3mo coverage ingest
+
+# Run only the tests impacted by your PR diff (modes: fast | balanced | strict)
 pytest $(n3mo diff origin/main --tests-only)
 
-# Or inspect JSON selection metadata (`impacted_tests`, `full_suite_recommended`, reasons)
+# Or inspect JSON selection metadata (`impacted_tests`, `coverage_backed`, `reasons`)
 n3mo diff origin/main --format json
 ```
 
@@ -505,15 +509,17 @@ Measured with `python benchmarks/benchmark_test_selection.py` on N3MO (`9.16s` f
 | **N3MO: Docs edit (`README.md`)** | `0 / 8` files | `0.01s` (**`-99.9%` vs `9.16s` full**) | Skips tests on non-code diffs |
 | **N3MO: Core resolver edit (`resolve_calls.py`)** | `5 / 8` files | `7.10s` (**`-22.4%`**) | Runs affected unit + integration tests |
 | **N3MO: `setup.py` / Alembic migration edits** | `8 / 8` files | Full suite | Safe `full_suite_recommended=True` fallback |
-| **Django: `django/middleware/common.py`** | `20 / 856` files (`14` test apps) | **2.3%** of suite | Only middleware & coupled test apps |
-| **Django: `django/core/cache/backends/locmem.py`** | `46 / 856` files (`31` test apps) | **5.4%** of suite | Scoped cache + consumer test apps |
-| **Django: `django/views/generic/base.py`** | `71 / 856` files (`40` test apps) | **8.3%** of suite | Generic views + admin/view consumers |
+| **Django: `django/middleware/common.py`** | `14 / 856` (`fast`, `.coverage`) · `27 / 856` (`balanced`) | **1.6% – 3.2%** of suite | Only middleware & coupled test apps (`1,397` ingested Django coverage rows) |
+| **Django: `django/core/cache/backends/locmem.py`** | `46 / 856` files (`31` test apps) | **5.4%** of suite | Scoped cache + consumer test apps (static) |
+| **Django: `django/views/generic/base.py`** | `20 / 856` (`fast`, `.coverage`) · `32 / 856` (`balanced`) | **2.3% – 3.7%** of suite | Generic views + admin/view consumers |
+| **Django: `django/forms/models.py`** | `17 / 856` (`fast`, `.coverage`) · `18 / 856` (`balanced`) | **2.0% – 2.1%** of suite | Model forms, formsets & admin views |
 
 ### Running the Benchmarks
 
 ```bash
 python benchmarks/benchmark_indexing.py
 python benchmarks/benchmark_test_selection.py
+python benchmarks/replay_prs.py
 ```
 
 

@@ -21,6 +21,7 @@ from n3mo.core.database import DatabaseConnectionError, load_postgres_password
 logger = logging.getLogger(__name__)
 
 INITIAL_REVISION = "0001_initial_schema"
+HEAD_REVISION = "0002_coverage_and_confidence"
 
 
 def get_alembic_paths() -> tuple[str, str]:

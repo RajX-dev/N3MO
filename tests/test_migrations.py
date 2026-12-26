@@ -35,11 +35,14 @@ def test_alembic_script_directory_and_offline_sql(monkeypatch):
     cfg = migrate.build_alembic_config(configure_logger=False)
     scripts = ScriptDirectory.from_config(cfg)
     heads = scripts.get_heads()
-    assert heads == [migrate.INITIAL_REVISION]
+    assert heads == [migrate.HEAD_REVISION]
 
     rev = scripts.get_revision(migrate.INITIAL_REVISION)
     assert rev is not None
     assert rev.down_revision is None
+    rev_head = scripts.get_revision(migrate.HEAD_REVISION)
+    assert rev_head is not None
+    assert rev_head.down_revision == migrate.INITIAL_REVISION
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost:5432/n3mo")
     buf = io.StringIO()
@@ -63,15 +66,18 @@ def test_alembic_script_directory_and_offline_sql(monkeypatch):
         "idx_symbols_file",
         "idx_calls_source",
         "idx_calls_resolved",
+        "ADD COLUMN confidence_tier",
+        "CREATE TABLE test_line_coverage",
+        "idx_test_cov_proj_src",
     ):
         assert expected in sql
 
     down_buf = io.StringIO()
     cfg_down = migrate.build_alembic_config(configure_logger=False)
     cfg_down.output_buffer = down_buf
-    command.downgrade(cfg_down, f"{migrate.INITIAL_REVISION}:base", sql=True)
+    command.downgrade(cfg_down, f"{migrate.HEAD_REVISION}:base", sql=True)
     down_sql = down_buf.getvalue()
-    for table in ("files", "imports", "calls", "symbols", "projects"):
+    for table in ("test_line_coverage", "files", "imports", "calls", "symbols", "projects"):
         assert f"DROP TABLE {table}" in down_sql
 
 
@@ -263,6 +269,7 @@ def test_real_env_stamp_and_upgrade_with_sqlalchemy_engine(monkeypatch, tmp_path
     try:
         with eng.begin() as conn:
             conn.execute(text("CREATE TABLE projects (id TEXT PRIMARY KEY)"))
+            conn.execute(text("CREATE TABLE calls (id TEXT PRIMARY KEY, call_name TEXT NOT NULL)"))
 
         cfg = migrate.build_alembic_config(configure_logger=False)
         migrate._stamp_existing_schema_if_needed(eng, cfg)
@@ -274,10 +281,17 @@ def test_real_env_stamp_and_upgrade_with_sqlalchemy_engine(monkeypatch, tmp_path
             versions = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
             assert versions == [(migrate.INITIAL_REVISION,)]
 
-        # Subsequent upgrade("head") through env.py with provided connection is a clean no-op
+        # Upgrading to head applies 0002 (confidence_tier + test_line_coverage)
         with eng.begin() as conn:
             cfg.attributes["connection"] = conn
             command.upgrade(cfg, "head")
+        with eng.connect() as conn:
+            tables_after = set(inspect(conn).get_table_names())
+            assert "test_line_coverage" in tables_after
+            call_cols = {c["name"] for c in inspect(conn).get_columns("calls")}
+            assert "confidence_tier" in call_cols
+            versions_after = conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+            assert versions_after == [(migrate.HEAD_REVISION,)]
     finally:
         eng.dispose()
 
@@ -490,7 +504,7 @@ def test_postgres_alembic_upgrade_head_integration():
         with conn.cursor() as cur:
             cur.execute("SELECT version_num FROM alembic_version")
             versions = [row[0] for row in cur.fetchall()]
-            assert versions == [migrate.INITIAL_REVISION]
+            assert versions == [migrate.HEAD_REVISION]
 
             cur.execute(
                 """
@@ -500,6 +514,8 @@ def test_postgres_alembic_upgrade_head_integration():
                 """
             )
             tables = {row[0] for row in cur.fetchall()}
-            assert {"projects", "symbols", "calls", "imports", "files", "alembic_version"} <= tables
+            assert {
+                "projects", "symbols", "calls", "imports", "files", "test_line_coverage", "alembic_version"
+            } <= tables
     finally:
         db.release_connection(conn)

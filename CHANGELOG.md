@@ -12,9 +12,14 @@ To be explicit for teams auditing dependencies:
 
 ---
 
-## [Unreleased]
+## [2.1.0] — 2026-12-26
 
 ### Added
+- **Dynamic `.coverage` context ingestion (`n3mo coverage ingest` / `n3mo index --cov-file`):** Pure-Python reader for `coverage.py` SQLite (`line_bits` + `arc`) and `coverage.json --show-contexts`, storing compact compressed line intervals in `test_line_coverage` (Alembic revision `0002_coverage_and_confidence` + auto SQLite schema upgrade).
+- **Hybrid AST + `.coverage` test selection (`n3mo diff --tests-only --mode fast|balanced|strict`):** Fuses diff line hunks (`base_ranges`/`head_ranges` ±2 lines), AST/MRO blast radius, test helpers, and ingested `.coverage` contexts; includes `coverage_backed` and per-test `reasons` in JSON output.
+- **Call resolution `confidence_tier` (`DIRECT` | `INFERRED` | `JEDI`) & optional Jedi pass (`n3mo index --jedi` / `n3mo[python]`):** Time-bounded `jedi` lowercase-receiver resolution pass (`svc.method()`).
+- **Fault-injection & PR replay benchmark (`benchmarks/replay_prs.py`):** Verifies static vs. hybrid catch rate (`4/4` mutations caught) and CI speedup across real mutations and historical PRs.
+- **Expanded bot & test-selection suites (`tests/test_coverage_and_jedi.py`, `tests/test_bot_and_edge_cases.py`):** Verifies `.coverage` parity, dynamic `importlib`/`getattr` dispatch catch, Jedi factory resolution, legacy SQLite auto-migration, stem collision qualification, and sticky GitHub PR PATCH/POST handling.
 - **Diff-based CI test selection (`n3mo diff --tests-only`):** Populates `impacted_tests` and `test_selection` in `n3mo diff --format json`, propagates dependencies through test helper modules (`tests/`), handles `mock.patch` / CLI / MCP targets, skips non-code/docs edits, and falls back to the full suite when `conftest.py`, `setup.py`, `pyproject.toml`, `requirements*.txt`, migrations, or workflow files change.
 - **Python call-graph accuracy benchmark (`benchmarks/measure_accuracy.py`):** Measures executed-site precision and runtime edge recall against `sys.setprofile` on Django.
 - **CI test-selection benchmark (`benchmarks/benchmark_test_selection.py`):** Measures wall-clock `pytest` time saved across historical commits and module edits.

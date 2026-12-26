@@ -268,6 +268,32 @@ def _find_sqlite_schema_path() -> str:
     return os.path.join(root_dir, "n3mo", "db", "sqlite_schema.sql")
 
 
+def _migrate_sqlite_schema(raw_conn: sqlite3.Connection) -> None:
+    """Idempotently add new columns/tables on pre-existing SQLite indexes."""
+    calls_cols = {row[1] for row in raw_conn.execute("PRAGMA table_info(calls)").fetchall()}
+    if calls_cols and "confidence_tier" not in calls_cols:
+        raw_conn.execute("ALTER TABLE calls ADD COLUMN confidence_tier TEXT DEFAULT 'DIRECT'")
+
+    raw_conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS test_line_coverage (
+            id TEXT PRIMARY KEY,
+            project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+            source_file TEXT NOT NULL,
+            test_file TEXT NOT NULL,
+            test_node TEXT,
+            lines_json TEXT NOT NULL,
+            commit_sha TEXT,
+            updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS unq_test_line_cov
+            ON test_line_coverage(project_id, source_file, test_file, COALESCE(test_node, ''));
+        CREATE INDEX IF NOT EXISTS idx_test_cov_proj_src
+            ON test_line_coverage(project_id, source_file);
+        """
+    )
+
+
 def ensure_sqlite_schema(raw_conn: sqlite3.Connection, db_path: str) -> None:
     """Ensure SQLite tables and indexes exist for *db_path*."""
     with _sqlite_init_lock:
@@ -279,6 +305,9 @@ def ensure_sqlite_schema(raw_conn: sqlite3.Connection, db_path: str) -> None:
             with open(schema_path, "r", encoding="utf-8") as f:
                 schema_sql = f.read()
             raw_conn.executescript(schema_sql)
+            raw_conn.commit()
+        else:
+            _migrate_sqlite_schema(raw_conn)
             raw_conn.commit()
         _initialized_sqlite_paths.add(db_path)
 
@@ -814,24 +843,135 @@ def bulk_update_import_resolutions(
 
 
 def bulk_update_call_resolutions(
-    cur: Any, resolved_calls: list[tuple[str, str]], is_sqlite: bool
+    cur: Any,
+    resolved_calls: list[tuple[str, str]] | list[tuple[str, str, str]],
+    is_sqlite: bool,
 ) -> None:
-    """Persist resolved_symbol_id values onto the calls table."""
+    """Persist resolved_symbol_id (and optional confidence_tier) onto the calls table."""
     if not resolved_calls:
         return
+    normalized: list[tuple[str, str, str]] = [
+        (r[0], "DIRECT", r[1]) if len(r) == 2 else (r[0], r[1], r[2])
+        for r in resolved_calls
+    ]
     if is_sqlite:
         cur.executemany(
-            "UPDATE calls SET resolved_symbol_id = ? WHERE id = ?",
-            resolved_calls,
+            "UPDATE calls SET resolved_symbol_id = ?, confidence_tier = ? WHERE id = ?",
+            normalized,
         )
     else:
         execute_values(
             cur,
             """
             UPDATE calls AS c
-            SET resolved_symbol_id = v.resolved_id::uuid
-            FROM (VALUES %s) AS v(resolved_id, call_id)
+            SET resolved_symbol_id = v.resolved_id::uuid,
+                confidence_tier = v.confidence_tier
+            FROM (VALUES %s) AS v(resolved_id, confidence_tier, call_id)
             WHERE c.id = v.call_id::uuid;
             """,
-            resolved_calls,
+            normalized,
         )
+
+
+def replace_project_test_coverage(
+    project_id: str,
+    entries: list[tuple[str, str, str | None, str, str | None]],
+) -> int:
+    """Replace dynamic test-line coverage rows for *project_id*.
+
+    Each entry is ``(source_file, test_file, test_node, lines_json, commit_sha)``.
+    Returns number of inserted rows.
+    """
+    conn = get_connection()
+    is_sqlite = _is_sqlite_conn(conn)
+    ph = "?" if is_sqlite else "%s"
+    rows = [
+        (str(uuid.uuid4()), project_id, src_file, test_file, test_node, lines_json, commit_sha)
+        for src_file, test_file, test_node, lines_json, commit_sha in entries
+    ]
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"DELETE FROM test_line_coverage WHERE project_id = {ph}",
+                (project_id,),
+            )
+            if rows:
+                if is_sqlite:
+                    cur.executemany(
+                        """
+                        INSERT INTO test_line_coverage
+                            (id, project_id, source_file, test_file, test_node, lines_json, commit_sha)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        rows,
+                    )
+                else:
+                    execute_values(
+                        cur,
+                        """
+                        INSERT INTO test_line_coverage
+                            (id, project_id, source_file, test_file, test_node, lines_json, commit_sha)
+                        VALUES %s
+                        """,
+                        rows,
+                    )
+        conn.commit()
+        return len(rows)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        release_connection(conn)
+
+
+def fetch_test_coverage_for_files(
+    project_id: str,
+    source_files: list[str],
+) -> list[tuple[str, str, str | None, str]]:
+    """Return ``(source_file, test_file, test_node, lines_json)`` rows for *source_files*."""
+    if not source_files:
+        return []
+    conn = get_connection()
+    is_sqlite = _is_sqlite_conn(conn)
+    norm_files = sorted({f.replace("\\", "/").lstrip("./") for f in source_files if f})
+    if not norm_files:
+        return []
+    try:
+        with conn.cursor() as cur:
+            if is_sqlite:
+                placeholders = ",".join("?" for _ in norm_files)
+                cur.execute(
+                    f"""
+                    SELECT source_file, test_file, test_node, lines_json
+                    FROM test_line_coverage
+                    WHERE project_id = ? AND source_file IN ({placeholders})
+                    """,
+                    (project_id, *norm_files),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT source_file, test_file, test_node, lines_json
+                    FROM test_line_coverage
+                    WHERE project_id = %s AND source_file = ANY(%s)
+                    """,
+                    (project_id, norm_files),
+                )
+            return list(cur.fetchall())
+    finally:
+        release_connection(conn)
+
+
+def project_has_test_coverage(project_id: str) -> bool:
+    """Return True if *project_id* has at least one ingested dynamic coverage mapping."""
+    conn = get_connection()
+    ph = "?" if _is_sqlite_conn(conn) else "%s"
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                f"SELECT 1 FROM test_line_coverage WHERE project_id = {ph} LIMIT 1",
+                (project_id,),
+            )
+            return cur.fetchone() is not None
+    finally:
+        release_connection(conn)

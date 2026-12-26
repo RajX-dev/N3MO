@@ -305,6 +305,7 @@ def cmd_diff(args):
     active_backend = get_db_backend(backend_override)
     output_format = getattr(args, "format", "text")
     tests_only = bool(getattr(args, "tests_only", False))
+    selection_mode = getattr(args, "mode", "balanced")
     base_ref = getattr(args, "base_ref", "main")
     head_ref = getattr(args, "head", "HEAD")
     depth = getattr(args, "depth", 3)
@@ -391,6 +392,11 @@ def cmd_diff(args):
             changed_files=changed_files,
             backend=active_backend,
             repo_dir=target_dir,
+            project_id=project_id,
+            base_ranges=diff_info.get("base_ranges", {}),
+            head_ranges=diff_info.get("head_ranges", {}),
+            added_files=diff_info.get("added_files", set()),
+            selection_mode=selection_mode,
         )
 
         if tests_only:
@@ -436,10 +442,34 @@ def cmd_diff(args):
 def cmd_index(args):
     target_dir = _resolve_target_dir(args)
     backend_override = _backend_from_args(args)
+    enable_jedi = True if getattr(args, "jedi", False) else None
+    cov_file = getattr(args, "cov_file", None)
     if run_indexer_logic:
         from n3mo.core.run_indexer import run_indexer_for_path
         with use_db_backend(backend_override):
-            run_indexer_for_path(target_dir, backend=backend_override)
+            run_indexer_for_path(
+                target_dir,
+                backend=backend_override,
+                enable_jedi=enable_jedi,
+                cov_file=cov_file,
+            )
+
+
+def cmd_coverage(args):
+    from n3mo.core.coverage_ingestor import ingest_coverage_file
+
+    target_dir = _resolve_target_dir(args)
+    backend_override = _backend_from_args(args)
+    cov_file = getattr(args, "cov_file", None)
+    output_format = getattr(args, "format", "text")
+    stats = ingest_coverage_file(target_dir, cov_file=cov_file, backend=backend_override)
+    if output_format == "json":
+        print(json.dumps(stats, indent=2))
+    else:
+        print(
+            f"\n  {CYAN}✓{R}  Ingested {BOLD}{stats['rows_written']}{R} dynamic coverage rows "
+            f"({stats['source_files']} source files → {stats['test_files']} tests) into {stats['backend']}.\n"
+        )
 
 
 def cmd_clean(args):
@@ -713,13 +743,26 @@ def main():
     parser_diff.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
     parser_diff.add_argument('--format', choices=['text', 'json', 'markdown'], default='text', help="Output format")
     parser_diff.add_argument('--tests-only', action='store_true', help="Print only impacted test file paths (for CI test selection)")
+    parser_diff.add_argument('--mode', choices=['fast', 'balanced', 'strict'], default='balanced', help="Test-selection strategy")
     parser_diff.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
     parser_diff.set_defaults(func=cmd_diff)
 
     parser_index = subparsers.add_parser('index')
     parser_index.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
     parser_index.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
+    parser_index.add_argument('--jedi', action='store_true', help="Run optional time-bounded Jedi receiver-type pass (requires jedi)")
+    parser_index.add_argument('--cov-file', default=None, help="Optional .coverage or coverage.json path to ingest")
     parser_index.set_defaults(func=cmd_index)
+
+    parser_coverage = subparsers.add_parser('coverage')
+    cov_subparsers = parser_coverage.add_subparsers(dest='coverage_command')
+    parser_cov_ingest = cov_subparsers.add_parser('ingest')
+    parser_cov_ingest.add_argument('--cov-file', default=None, help="Path to .coverage SQLite or coverage.json (default: .coverage)")
+    parser_cov_ingest.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)
+    parser_cov_ingest.add_argument('--format', choices=['text', 'json'], default='text', help="Output format")
+    parser_cov_ingest.add_argument('--postgres', action='store_true', help="Use PostgreSQL backend instead of local SQLite")
+    parser_cov_ingest.set_defaults(func=cmd_coverage)
+    parser_coverage.set_defaults(func=cmd_coverage, cov_file=None, target_dir=None, format='text', postgres=False)
 
     parser_clean = subparsers.add_parser('clean')
     parser_clean.add_argument('--target-dir', help="Repository path (default: current directory)", default=None)

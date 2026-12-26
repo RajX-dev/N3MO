@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS calls (
     call_name TEXT NOT NULL,
     line_number INT,
     resolved_symbol_id UUID,
+    confidence_tier TEXT DEFAULT 'DIRECT',
     created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -70,7 +71,21 @@ CREATE TABLE IF NOT EXISTS files (
     PRIMARY KEY (project_id, file_path)
 );
 
+-- 7. Dynamic Test Line Coverage Table (from pytest --cov-context=test)
+CREATE TABLE IF NOT EXISTS test_line_coverage (
+    id UUID PRIMARY KEY,
+    project_id UUID REFERENCES projects(id) ON DELETE CASCADE,
+    source_file TEXT NOT NULL,
+    test_file TEXT NOT NULL,
+    test_node TEXT,
+    lines_json TEXT NOT NULL,
+    commit_sha TEXT,
+    updated_at TIMESTAMP DEFAULT NOW(),
+    CONSTRAINT unq_test_line_cov UNIQUE NULLS NOT DISTINCT (project_id, source_file, test_file, test_node)
+);
+
 -- Indexes for Speed ⚡
+CREATE INDEX IF NOT EXISTS idx_test_cov_proj_src ON test_line_coverage(project_id, source_file);
 CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
 CREATE INDEX IF NOT EXISTS idx_symbols_file ON symbols(file_path);
 CREATE INDEX IF NOT EXISTS idx_calls_source ON calls(source_symbol_id);
