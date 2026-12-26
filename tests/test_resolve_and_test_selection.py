@@ -152,7 +152,10 @@ def test_select_impacted_tests_precision_docs_helpers_and_conftest(tmp_path):
     assert report["impacted_tests"] == ["tests/test_auth.py"]
 
 
-def test_cli_diff_tests_only_outputs_paths(tmp_path):
+def test_cli_diff_tests_only_outputs_paths(monkeypatch, tmp_path):
+    monkeypatch.setenv("N3MO_DB_BACKEND", "sqlite")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("POSTGRES_HOST", raising=False)
     repo = tmp_path / "cli_repo"
     (repo / "app").mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)

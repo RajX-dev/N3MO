@@ -147,9 +147,12 @@ def test_post_github_comment_sticky_patch_vs_post():
         assert req_post.full_url.endswith("/repos/RajX-dev/N3MO/issues/47/comments")
 
 
-def test_cli_coverage_ingest_json_command(tmp_path):
+def test_cli_coverage_ingest_json_command(monkeypatch, tmp_path):
     from n3mo.cli.cli import cmd_coverage
 
+    monkeypatch.setenv("N3MO_DB_BACKEND", "sqlite")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("POSTGRES_HOST", raising=False)
     repo = tmp_path / "cli_cov_repo"
     (repo / "app").mkdir(parents=True)
     (repo / "tests").mkdir(parents=True)

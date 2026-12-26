@@ -118,7 +118,11 @@ def _resolve_target_dir(args) -> str:
 
 
 def _backend_from_args(args) -> str | None:
-    return "postgres" if getattr(args, "postgres", False) else None
+    if getattr(args, "postgres", False):
+        return "postgres"
+    if getattr(args, "sqlite", False):
+        return "sqlite"
+    return None
 
 
 def cmd_impact(args):
